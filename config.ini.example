@@ -37,6 +37,14 @@ name = my-station-1
 ; curve_post_s = 1.0
 ; end_margin_db = 3.0
 ; hangover_windows = 10
+; RF-impulse discrimination: a curve sample at least impulse_db dB above
+; floor that breaks a flat floor and collapses within one sample is tagged
+; RF-IMPULSE (lightning sferic / broadband impulse) instead of PING - it
+; is NOT a meteor echo. Genuine Fresnel trains at this station peak +7-8 dB
+; on a smooth body, so the default 12.0 never matches them; the 2026-08-30
+; thunderstorm event peaked +17 dB in a single 10 ms sample. RF-IMPULSE
+; events are logged and shown on the dashboard but excluded from PING alerts.
+; impulse_db = 12.0
 ; Curve capture rate (Hz), decoupled from the detection windows (default
 ; 100): 100 Hz = 10 ms resolution echo shapes; 0 = same rate as detection
 ; (~20 Hz).

@@ -60,6 +60,9 @@ def build_parser():
     p.add_argument("--min-ms", type=float, default=argparse.SUPPRESS, help="min ping duration (ms)")
     p.add_argument("--max-ms", type=float, default=argparse.SUPPRESS,
                    help="events longer than this are flagged LONG (sporadic-E / interference)")
+    p.add_argument("--impulse-db", type=float, default=argparse.SUPPRESS,
+                   help="single-sample spikes this far above floor are tagged "
+                        "RF-IMPULSE (lightning / broadband impulse) instead of PING")
     p.add_argument("--noise-history-s", type=float, default=argparse.SUPPRESS,
                    help="noise floor averaging window (s)")
     p.add_argument("--floor-percentile", type=float, default=argparse.SUPPRESS,
@@ -105,6 +108,7 @@ def load_config(argv):
         "ppm": 0,
         "threshold_db": 10.0,
         "end_margin_db": 3.0,
+        "impulse_db": 12.0,
         "hangover_windows": 10,
         "curve_hz": 100,
         "min_ms": 80.0,
@@ -152,7 +156,7 @@ def load_config(argv):
     for k in ("threshold_db", "min_ms", "max_ms", "noise_history_s",
               "window_ms", "floor_percentile", "live_max_hours",
               "curve_pre_s", "curve_post_s",
-              "end_margin_db"):
+              "end_margin_db", "impulse_db"):
         cfg[k] = float(cfg[k])
     for k in ("hangover_windows", "curve_hz", "curve_retention_days",
               "curve_archive_days"):
@@ -175,6 +179,32 @@ def load_config(argv):
     if cfg["curve_archive_dir"] is None and cfg["curve_dir"]:
         cfg["curve_archive_dir"] = cfg["curve_dir"] + "_archive"
     return cfg
+
+
+def is_rf_impulse(rows, impulse_db=12.0, min_drop_db=6.0,
+                  neighbor_margin_db=4.0):
+    """True if a curve slice carries a broadband RF-impulse signature.
+
+    Signature (Fresnel-vs-impulse discriminator): a sample at least
+    impulse_db above its local floor, sitting on a flat floor (the
+    preceding sample is not already elevated - the spike breaks
+    smoothness rather than capping an echo body) and followed by a sharp
+    collapse. Genuine meteor echoes at this station peak +7-8 dB on a
+    smooth body, so they never match. Rows are (idx, db, floor) tuples.
+    """
+    if not rows:
+        return False
+    for i in range(1, len(rows) - 1):
+        _, db, floor = rows[i]
+        if db - floor < impulse_db:
+            continue
+        prev_db, prev_floor = rows[i - 1][1], rows[i - 1][2]
+        next_db = rows[i + 1][1]
+        if prev_db - prev_floor >= neighbor_margin_db:
+            continue  # spike caps an already-rising body -> Fresnel/head echo
+        if next_db <= db - min_drop_db:
+            return True  # flat floor -> spike -> instant collapse
+    return False
 
 
 def window_db(samples):
@@ -439,6 +469,7 @@ def run(cfg):
         # waveform capture: slice the ring buffer around the event and save
         # it as a small curve CSV (t_ms,db,floor) for the dashboard + Discord
         curve_file = ""
+        rows = []
         if cfg["curve_dir"] and curve_buf:
             wms = max(1.0, cfg["window_ms"])
             pre = int(cfg["curve_pre_s"] * 1000.0 / wms)
@@ -457,6 +488,16 @@ def run(cfg):
                     for (i, d, fl) in rows:
                         cw.writerow([int(i * cfg["window_ms"] / nsub),
                                      f"{d:.2f}", f"{fl:.2f}"])
+
+        # RF-impulse discrimination: a broadband pulse (lightning sferic,
+        # spark, etc.) shows as a single-sample spike far above the floor
+        # that breaks a flat floor and collapses instantly - NOT a meteor
+        # echo. Genuine Fresnel trains at this station peak +7-8 dB on a
+        # smooth body and never match. Logged for the dashboard, but
+        # excluded from PING alerts so storms don't look like meteor flux.
+        if kind == "PING" and rows and is_rf_impulse(rows, cfg["impulse_db"]):
+            kind = "RF-IMPULSE"
+            note = "lightning / broadband RF impulse?"
 
         row = [utc_now(), local_now(), int(start_idx * cfg["window_ms"]),
                f"{dur_ms:.0f}", f"{above:.1f}", f"{peak_level:.1f}",

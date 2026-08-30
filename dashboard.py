@@ -435,6 +435,7 @@ h2{display:inline-block;background:var(--lcars-amber);color:#1a1200;font-weight:
 .badge{display:inline-block;padding:1px 7px;border-radius:10px;font-size:11px;font-weight:700;letter-spacing:.5px}
 .badge.PING{background:rgba(12,163,12,.18);color:#5fe15f}
 .badge.LONG{background:rgba(250,178,25,.18);color:var(--warning)}
+.badge.RF-IMPULSE{background:rgba(140,120,255,.18);color:#9d8cff}
 table{width:100%;border-collapse:collapse;font-size:12.5px}
 th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--grid)}
 th{color:var(--ink-muted);font-weight:600;font-size:11px;letter-spacing:.5px;text-transform:uppercase}
@@ -561,7 +562,9 @@ footer a{color:var(--series-level)}
   noise floor; a brief spike above the floor is an echo off a meteor.</p>
   <p><b>Recent Events:</b> <span class="badge PING">PING</span> = a real
   meteor (under 8s). <span class="badge LONG">LONG</span> = sporadic-E,
-  aircraft, or interference — not a meteor. Rates climb during showers
+  aircraft, or interference — not a meteor. <span class="badge RF-IMPULSE">RF-IMPULSE</span> = a
+  broadband spike (lightning / electrical noise) that looks like a ping but isn't.
+  Rates climb during showers
   (Perseids mid-Aug, Geminids mid-Dec), but a quiet sky still pings a few
   times an hour.</p>
 </div>
