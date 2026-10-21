@@ -935,7 +935,6 @@ async function loadIssPasses() {
   }).join('');
   document.getElementById('iss-count').textContent = rows.length + ' pass' + (rows.length === 1 ? '' : 'es');
 }
-}
 
 let resizeTimer = null;
 window.addEventListener('resize', () => {

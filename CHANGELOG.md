@@ -1,5 +1,16 @@
 # Changelog
 
+## v2.0.1 — 2026-10-21 — Dashboard script fix
+
+Removing the ISS loader left one stray closing brace in the dashboard's inline
+JavaScript. The whole `<script>` block failed to parse, so everything after it
+stopped running: the event table stayed empty, the live chart frozen, and only
+the server-rendered markup appeared. The data was never missing — `/api/pings`
+served the full history throughout.
+
+Fixed the brace, and added a deploy check that parses the rendered page's inline
+script before a dashboard change is called done.
+
 ## v2.0.0 — 2026-10-21 — Meteor only
 
 **The station stops listening to the ISS. It keeps predicting it.**
