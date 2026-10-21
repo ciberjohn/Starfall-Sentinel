@@ -4,5 +4,5 @@ After=graves-watch.service
 
 [Service]
 Type=oneshot
-WorkingDirectory=/home/YOUR_USERNAME/graves-detector
-ExecStart=/usr/bin/python3 /home/YOUR_USERNAME/graves-detector/detector.py --archive-only --config /home/YOUR_USERNAME/graves-detector/config.ini
+WorkingDirectory=/home/ciberjohn/Metwork-Tracking-Radio-Project
+ExecStart=/usr/bin/python3 /home/ciberjohn/Metwork-Tracking-Radio-Project/detector.py --archive-only --config /home/ciberjohn/Metwork-Tracking-Radio-Project/config.ini

@@ -21,6 +21,7 @@ Usage:
 
 import argparse
 import datetime
+import json
 import math
 import os
 import sys
@@ -32,6 +33,15 @@ J2 = 1.082616e-3
 EARTH_ROT_RAD_S = 7.2921150e-5  # sidereal rotation rate
 
 CELESTRAK_TLE_URL = "https://celestrak.org/NORAD/elements/gp.php?CATNR={norad_id}&FORMAT=TLE"
+
+# Tried in order. Celestrak is canonical but has been unreliable from this
+# estate (HTTP 500s, and full timeouts from the pve01 guests), so two JSON
+# mirrors stand behind it; any of the three is good enough for a pass list.
+TLE_SOURCES = (
+    ("celestrak", CELESTRAK_TLE_URL),
+    ("wheretheiss.at", "https://api.wheretheiss.at/v1/satellites/{norad_id}/tles"),
+    ("ivanstanojevic", "https://tle.ivanstanojevic.me/api/tle/{norad_id}"),
+)
 
 # Keyed by NORAD catalog number (stable public ID, see celestrak.org/satcat)
 # so adding another bright pass-visible object later is one dict entry, not
@@ -81,34 +91,56 @@ def parse_tle(lines):
     }
 
 
+def _tle_lines_from_json(text, norad_id):
+    data = json.loads(text)
+    l1 = data.get("tle_line1") or data.get("line1")
+    l2 = data.get("tle_line2") or data.get("line2")
+    if not l1 or not l2:
+        raise ValueError("no TLE lines in JSON response")
+    return [data.get("name") or f"NORAD {norad_id}", l1.strip(), l2.strip()]
+
+
 def fetch_tle(norad_id, cache_path=None, max_age_hours=6.0, timeout=8):
-    """Celestrak TLE, cached to disk. Falls back to a stale cache (any age) if
-    the network fetch fails, so a NOAA/Celestrak hiccup or offline stretch
-    degrades pass accuracy instead of killing the feature outright."""
+    """TLE from a chain of public sources, cached to disk.
+
+    Celestrak is the canonical source but is not reliably reachable (it has
+    returned HTTP 500 and timed out from this estate), so a JSON mirror is
+    tried before giving up. A stale disk cache is the last resort: an
+    out-of-date TLE degrades pass accuracy instead of killing the feature.
+    """
     if cache_path and os.path.exists(cache_path):
         age_h = (time_now() - os.path.getmtime(cache_path)) / 3600.0
         if age_h < max_age_hours:
             with open(cache_path) as f:
                 return f.read().splitlines()
 
-    url = CELESTRAK_TLE_URL.format(norad_id=norad_id)
-    try:
-        with urllib.request.urlopen(url, timeout=timeout) as r:
-            text = r.read(8192).decode("ascii", "replace")
-        lines = [l for l in text.splitlines() if l.strip()]
-        if len(lines) < 3:
-            raise ValueError(f"unexpected TLE response ({len(lines)} lines)")
-        if cache_path:
-            os.makedirs(os.path.dirname(cache_path) or ".", exist_ok=True)
-            with open(cache_path, "w") as f:
-                f.write("\n".join(lines) + "\n")
-        return lines
-    except Exception as exc:
-        if cache_path and os.path.exists(cache_path):
-            print(f"[satpass] TLE fetch failed ({exc}), using stale cache", file=sys.stderr)
-            with open(cache_path) as f:
-                return f.read().splitlines()
-        raise
+    errors = []
+    for name, url in TLE_SOURCES:
+        try:
+            with urllib.request.urlopen(url.format(norad_id=norad_id),
+                                        timeout=timeout) as r:
+                text = r.read(8192).decode("ascii", "replace")
+            if text.lstrip().startswith("{"):
+                lines = _tle_lines_from_json(text, norad_id)
+            else:
+                lines = [ln for ln in text.splitlines() if ln.strip()]
+            if len(lines) < 3:
+                raise ValueError(f"unexpected TLE response ({len(lines)} lines)")
+            if cache_path:
+                os.makedirs(os.path.dirname(cache_path) or ".", exist_ok=True)
+                with open(cache_path, "w") as f:
+                    f.write("\n".join(lines) + "\n")
+            return lines
+        except Exception as exc:  # try the next source
+            errors.append(f"{name}: {exc}")
+            continue
+
+    if cache_path and os.path.exists(cache_path):
+        print(f"[satpass] all TLE sources failed ({'; '.join(errors)}), "
+              "using stale cache", file=sys.stderr)
+        with open(cache_path) as f:
+            return f.read().splitlines()
+    raise RuntimeError("no TLE source reachable: " + "; ".join(errors))
 
 
 def time_now():

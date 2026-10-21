@@ -272,17 +272,15 @@ before installing them, so you don't need to hand-edit anything.
 Doing it by hand instead? Two things the templates require that a plain `cp`
 won't give you:
 
-1. **Path substitution** — `graves-watch.service`/`graves-dashboard.service`/
-   `graves-iss.service` hardcode `/home/YOUR_USERNAME/graves-detector` as a
-   stand-in path. Substitute your real checkout path before copying:
+1. **Path substitution** — `graves-watch.service`/`graves-dashboard.service`
+   hardcode `/home/YOUR_USERNAME/graves-detector` as a stand-in path. Substitute your real checkout path before copying:
    ```bash
    loginctl enable-linger $USER
    mkdir -p ~/.config/systemd/user
    sed "s#/home/YOUR_USERNAME/graves-detector#$(pwd)#g" graves-watch.service      > ~/.config/systemd/user/graves-watch.service
    sed "s#/home/YOUR_USERNAME/graves-detector#$(pwd)#g" graves-dashboard.service > ~/.config/systemd/user/graves-dashboard.service
-   sed "s#/home/YOUR_USERNAME/graves-detector#$(pwd)#g" graves-iss.service      > ~/.config/systemd/user/graves-iss.service
    systemctl --user daemon-reload
-   systemctl --user enable --now graves-watch graves-dashboard graves-iss
+   systemctl --user enable --now graves-watch graves-dashboard
    ```
 2. **No `User=`/`SupplementaryGroups=`** — these are already absent from the
    templates. If you're adapting them for a *system* unit (`/etc/systemd/system`,
@@ -298,67 +296,25 @@ Check:
 ```bash
 systemctl --user status graves-watch
 systemctl --user status graves-dashboard
-systemctl --user status graves-iss
 ```
 
-### ISS pass listener (`graves-iss`)
+### ISS passes (prediction only)
 
-A third service, `iss_scheduler.py`, watches for upcoming ISS passes
-(`satpass.py`) and whenever one clears `[iss] min_elevation` in `config.ini`
-(40° by default), it stops `graves-watch`, retunes the same dongle to
-`145.825M` (ISS APRS - the most consistently-active ISS ham frequency) for
-the pass window, and hands it back to `graves-watch` when the pass ends. Any
-above-floor audio captured during that window is saved as a WAV clip and
-shows up in the dashboard's "ISS Audio Log" table.
+v2 removed the ISS listener entirely: no scheduler, no retune, no clip recorder,
+no SSTV/APRS decoders, no retention timers. The dongle never leaves 143.050 MHz,
+so meteor detection is never interrupted.
 
-This is a real tradeoff, not a free feature: every qualifying pass is a few
-minutes with no meteor coverage. `min_elevation` is the knob - raise it for
-fewer, stronger-signal passes (less GRAVES downtime); lower it to catch more
-passes at the cost of more downtime and weaker copy. Tune `[iss] threshold_db`
-against a real pass with `python3 iss_recorder.py --calibrate --frequency 145.825M`
-(same idea as `detector.py --calibrate` in Step 2.6) - FM's idle-vs-signal
-margin is only a few dB, not GRAVES' 10+.
+The dashboard still shows the next ISS passes, computed from a TLE. They are
+there for pointing a hand-held or a second receiver — useful information that
+costs nothing, not something this station records. If Celestrak is unreachable
+the code falls back to two JSON mirrors and then to the cached TLE on disk.
 
-#### How the ISS audio is processed (event → pass → retention)
+If you are upgrading from v1, disable the old units first:
 
-The raw captures are organized in three levels so the dashboard shows you one
-row per pass, not a wall of clips:
-
-1. **Atomic clips** — every above-floor burst saved as its own WAV
-   (`iss_<timestamp>Z_<nnn>.wav`) in `data/iss_clips/`. These are the raw
-   evidence; nothing is ever deleted at this level by the merge steps.
-2. **Transmission groups** — consecutive clips whose start-time gap is under
-   `[iss] event_gap_s` (5 s default: AFSK packet gaps are 1–5 s, SSTV runs
-   8–36 s continuous) are merged into one event row in `data/iss_events.csv`
-   with a **merged clip** (`iss_<start>Z_ev.wav`). One transmission = one
-   listenable file.
-3. **Pass** — all events in one pass window are aggregated into
-   `data/iss_passes.csv` with a **pass clip** (`iss_<pass>Z_pass.wav`) that
-   preserves the real silence gaps between transmissions. The dashboard shows
-   one row per pass, with the transmission groups expandable underneath.
-
-A utility, `tools/iss_events_backfill.py`, re-derives events/passes from an
-existing hits log (idempotent, `--dry-run` to preview).
-
-**Universal clip decoder** — `tools/iss_clip_decode.py` runs on every clip
-(atomic, merged, and pass) and produces, even from a noisy weak-signal
-capture: a **spectrogram BMP** (`iss_<clip>_sp.bmp`, always), an **SSTV image**
-if the audio is Robot 36 (via the pure-stdlib `sstv_decoder.py`), and
-**APRS/AFSK text** if `multimon-ng` is installed. Results are logged in
-`data/iss_decodes.csv`; the dashboard shows the spectrogram and any decoded
-text next to the audio player. Runs on a 5-minute timer
-(`graves-iss-decoder.timer`).
-
-**Disk retention** — `tools/iss_retention.py` keeps the clips directory
-bounded (weekly timer `graves-iss-retention.timer`): atomic clips 7 days,
-event clips 30 days, pass WAVs 90 days — then transcodes pass WAVs to
-32 kbps mono **MP3** (kept forever, ~25× smaller; the AFSK tones survive
-fine) and drops the WAV. The dashboard falls back to the MP3 automatically.
-Thresholds live in the `[retention]` section of `config.ini`.
-
-**Dashboard filters** — the Recent Events and ISS Audio Log tables are
-scrollable and filterable per day (All / Today / 2 / 7 / 30 days) via
-`?days=N` on the API.
+```bash
+systemctl --user disable --now graves-iss.service \
+  graves-iss-decoder.timer graves-iss-retention.timer iss-sstv.timer
+```
 
 
 ### Remote access (Tailscale)
@@ -477,9 +433,7 @@ archived — the IMO address is the live channel).
 | `WARN: webhook failed` in console | Network/Discord issue — detector keeps running regardless |
 | `graves-watch` exits immediately, `code=exited, status=216/GROUP` | `User=`/`SupplementaryGroups=` added to a `--user` unit — remove them, the session already runs as you |
 | Service shows `active (running)` but dashboard stays `OFFLINE` / no `data/*.csv` in the repo | Missing `WorkingDirectory=` in the unit — check `~/.config/systemd/user/graves-watch.service`; `data/pings.csv` may have landed under `$HOME/data/` instead. Re-run `./deploy.sh` and `systemctl --user restart graves-watch graves-dashboard` (enabling an already-active unit does **not** restart it) |
-| `graves-iss` never seems to trigger | Normal if no pass has cleared `min_elevation` yet — `journalctl --user -u graves-iss` logs the next qualifying AOS it's waiting for; lower `min_elevation` if that's too rare for your liking |
 | ISS Audio Log stays empty after a pass | Not every pass has traffic on 145.825 MHz at that moment — a "no hits" pass is a normal, correctly-working result, not a bug. Confirm the chain works with `iss_recorder.py --calibrate --frequency 145.825M` during a real pass |
-| `graves-watch` stayed stopped after a pass | Should self-heal (`graves-iss` restarts it in a `finally` block, plus a safety check on its own startup) — if it didn't, `systemctl --user start graves-watch` and check `journalctl --user -u graves-iss` for what went wrong |
 
 ---
 
@@ -496,7 +450,6 @@ archived — the IMO address is the live channel).
 | `python3 bearing.py --from "51.5,-0.1"` | recompute azimuth/dipole orientation for any QTH |
 | `python3 satpass.py --from "51.5,-0.1"` | next ISS pass (rise/max/set, az/el, duration) + listening frequencies |
 | `python3 iss_recorder.py --calibrate --frequency 145.825M` | live FM level monitor for tuning `[iss] threshold_db` — tuning mode |
-| `python3 iss_scheduler.py --config config.ini` | run the ISS pass scheduler standalone (normally the `graves-iss` service) |
 | `python3 tools/feed_realtime.py x.pcm \| python3 detector.py --source stdin` | replay recorded audio at real-time rate |
 
 ## References

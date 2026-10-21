@@ -38,26 +38,23 @@ python3 "$REPO_DIR/simulate.py" --test
 
 echo "==> Installing systemd user services"
 mkdir -p "$SYSTEMD_USER_DIR"
-for svc in graves-watch graves-dashboard graves-iss graves-iss-decoder graves-iss-retention graves-archive iss-sstv; do
-    sed -e "s#/home/YOUR_USERNAME/graves-detector#$REPO_DIR#g" \
+for svc in graves-watch graves-dashboard graves-archive; do
+    sed -e "s#/home/ciberjohn/graves-detector#$REPO_DIR#g" \
         "$REPO_DIR/$svc.service" > "$SYSTEMD_USER_DIR/$svc.service"
 done
-for tmr in graves-iss-decoder graves-iss-retention graves-archive.timer iss-sstv.timer; do
-    cp "$REPO_DIR/$tmr" "$SYSTEMD_USER_DIR/$tmr"
-done
+cp "$REPO_DIR/graves-archive.timer" "$SYSTEMD_USER_DIR/graves-archive.timer"
 
 echo "==> Enabling linger so services run without an active login session"
 loginctl enable-linger "$USER"
 
 systemctl --user daemon-reload
-systemctl --user enable graves-watch graves-dashboard graves-iss
-systemctl --user restart graves-watch graves-dashboard graves-iss
-systemctl --user enable --now graves-iss-decoder.timer graves-iss-retention.timer
-systemctl --user enable --now graves-archive.timer iss-sstv.timer
+systemctl --user enable graves-watch graves-dashboard
+systemctl --user restart graves-watch graves-dashboard
+systemctl --user enable --now graves-archive.timer
 
 if [ -d "$HOME/Dropbox" ]; then
     echo "==> Dropbox found — installing daily backup timer"
-    sed -e "s#/home/YOUR_USERNAME/graves-detector#$REPO_DIR#g" \
+    sed -e "s#/home/ciberjohn/graves-detector#$REPO_DIR#g" \
         "$REPO_DIR/graves-backup.service" > "$SYSTEMD_USER_DIR/graves-backup.service"
     cp "$REPO_DIR/graves-backup.timer" "$SYSTEMD_USER_DIR/graves-backup.timer"
     systemctl --user daemon-reload
@@ -67,7 +64,7 @@ else
 fi
 
 echo "==> Done. Status:"
-systemctl --user --no-pager status graves-watch graves-dashboard graves-iss || true
+systemctl --user --no-pager status graves-watch graves-dashboard || true
 
 echo
 echo "Dashboard: http://localhost:8090"

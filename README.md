@@ -230,8 +230,9 @@ almost nothing.
 The chart library is bundled, so the core station (detector, chart, alerts)
 needs **no internet** as before. Two quadrants are the exception: solar
 weather (Kp index + solar wind, from NOAA, refreshed every 5 minutes) and the
-ISS pass predictor (TLE from Celestrak, refreshed every few hours and cached
-to disk — a stale-but-present TLE keeps working through a network outage).
+ISS pass predictor (TLE from Celestrak, falling back to two JSON mirrors when
+Celestrak is unreachable, refreshed every few hours and cached to disk — a
+stale-but-present TLE keeps working through a network outage).
 If there's no connection at all, those two panels just read "no data";
 everything else keeps working offline.
 
@@ -245,9 +246,8 @@ If you edit `dashboard.py`, pick up the change on a running station with
 ```
 
 `deploy.sh` installs rtl-sdr, checks the dongle, creates `config.ini` if
-missing, runs the self-test, then installs `graves-watch`, `graves-dashboard`,
-`graves-iss` (the ISS pass listener), the clip decoder and retention timers as
-systemd **user** services (with `WorkingDirectory` set to wherever you cloned
+missing, runs the self-test, then installs `graves-watch` and
+`graves-dashboard` as systemd **user** services (with `WorkingDirectory` set to wherever you cloned
 the repo) and enables linger so they survive reboots without a login session.
 Safe to re-run any time — e.g. after `git pull`.
 
@@ -258,9 +258,8 @@ loginctl enable-linger $USER
 mkdir -p ~/.config/systemd/user
 sed "s#/home/YOUR_USERNAME/graves-detector#$(pwd)#g" graves-watch.service      > ~/.config/systemd/user/graves-watch.service
 sed "s#/home/YOUR_USERNAME/graves-detector#$(pwd)#g" graves-dashboard.service > ~/.config/systemd/user/graves-dashboard.service
-sed "s#/home/YOUR_USERNAME/graves-detector#$(pwd)#g" graves-iss.service      > ~/.config/systemd/user/graves-iss.service
 systemctl --user daemon-reload
-systemctl --user enable --now graves-watch graves-dashboard graves-iss
+systemctl --user enable --now graves-watch graves-dashboard
 ```
 
 > The `.service` files are templates written for a `~/graves-detector`
@@ -269,13 +268,12 @@ systemctl --user enable --now graves-watch graves-dashboard graves-iss
 > exact path, and don't add `User=`/`SupplementaryGroups=` — see the comments
 > in `graves-watch.service` for why (`--user` units already run as you).
 
-Check: `systemctl --user status graves-watch graves-dashboard graves-iss`.
+Check: `systemctl --user status graves-watch graves-dashboard`.
 
-`graves-iss` pauses `graves-watch` for the duration of any ISS pass that
-clears `[iss] min_elevation` in `config.ini` (40° by default) — a real
-tradeoff, since that's a few minutes of lost meteor coverage per qualifying
-pass. Raise the threshold for fewer/stronger passes, lower it to catch more
-at the cost of more downtime. See `config.ini.example`'s `[iss]` section.
+**v2 has no ISS listener.** The station never retunes: the dongle stays on
+143.050 MHz and meteor detection is never interrupted. ISS passes are still
+shown on the dashboard, but they are a TLE prediction for pointing a hand-held
+or a second receiver, not something this station records.
 
 `deploy.sh` also installs a daily `graves-backup.timer` if `~/Dropbox`
 exists — it mirrors `data/` (pings + live samples) and `config.ini` into
@@ -340,9 +338,9 @@ rates rise markedly.
 - [x] First live calibration when the dongle arrives
 - [x] Discord webhook alerting on pings
 - [x] `deploy.sh` one-command install + systemd autostart
-- [x] ISS SSTV decode (`sstv_decoder.py` pure-stdlib Robot 36 + `iss_sstv_decode.py` + timer)
-- [x] ISS event clustering + pass aggregation (merged clips + `iss_events.csv`/`iss_passes.csv`)
-- [x] Universal ISS clip decoder (spectrogram + SSTV + APRS per clip, even noisy)
+- [x] ISS SSTV decode (`sstv_decoder.py` pure-stdlib Robot 36 + `iss_sstv_decode.py` + timer) — **removed in v2.0.0**: 40 passes produced zero images, see `CHANGELOG.md`
+- [x] ISS event clustering + pass aggregation (merged clips + `iss_events.csv`/`iss_passes.csv`) — also removed in v2.0.0
+- [x] Universal ISS clip decoder (spectrogram + SSTV + APRS per clip, even noisy) — removed in v2.0.0 with the rest of the ISS receive path
 - [x] ISS clip retention (tiered WAV cleanup + pass → MP3 transcode)
 - [x] Scrollable, per-day-filterable dashboard lists (pings + ISS passes)
 - [x] Meteor-shower rate monitor (Ping Rate quadrant + `/sporadic-e` hourly chart)

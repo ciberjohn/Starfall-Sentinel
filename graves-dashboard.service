@@ -6,17 +6,17 @@ Wants=network-online.target
 [Service]
 Type=simple
 # --user unit: no User= here (see graves-watch.service for why).
-WorkingDirectory=/home/YOUR_USERNAME/graves-detector
-ExecStart=/usr/bin/python3 /home/YOUR_USERNAME/graves-detector/dashboard.py --port 8090 --data-dir /home/YOUR_USERNAME/graves-detector/data --config /home/YOUR_USERNAME/graves-detector/config.ini
+WorkingDirectory=/home/ciberjohn/graves-detector
+ExecStart=/usr/bin/python3 /home/ciberjohn/graves-detector/dashboard.py --port 8090 --data-dir /home/ciberjohn/graves-detector/data --config /home/ciberjohn/graves-detector/config.ini
 Restart=on-failure
 RestartSec=5
 
-# Sandboxing: if you put this dashboard on the public internet (Cloudflare
-# Tunnel, reverse proxy, port-forward - anything), harden it like this.
-# dashboard.py never writes to disk (every open() call is "rb") and never
-# spawns a subprocess, so the whole filesystem can be made read-only with no
-# exceptions needed - a future bug here is contained to "can't touch
-# anything," not just "can't touch files outside its own folder."
+# Sandboxing: this service is reachable from the public internet via a
+# Cloudflare Tunnel, unlike graves-watch. dashboard.py never writes to disk
+# (every open() call is "rb") and never spawns a subprocess, so the whole
+# filesystem can be made read-only with no exceptions needed - a future bug
+# here is contained to "can't touch anything," not just "can't touch files
+# outside its own folder."
 NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=read-only

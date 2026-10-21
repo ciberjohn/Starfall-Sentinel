@@ -11,10 +11,7 @@ Endpoints:
   GET /api/pings     recent events (last 50)
   GET /api/quadrants space weather + meteor shower forecast + station bearing
                      + next ISS pass
-  GET /api/iss-hits  recent ISS audio captures (last 20) + clip URLs
-  GET /api/iss-events  recent clustered ISS events (last 20) + clip URLs
-  GET /api/iss-passes  pass-level ISS events (one row per AOS window)
-  GET /iss-clips/*   WAV clips saved by iss_recorder.py
+  GET /api/iss-upcoming  next ISS passes, TLE prediction only (no receiver)
   GET /api/rate      ping-rate monitor: hourly PING counts (last 48h) + totals
   GET /api/curves    recent ping-curve files + shape stats (rise/decay/class)
   GET /api/curve     one curve's data + stats (?file=NAME.csv, traversal-safe)
@@ -22,9 +19,6 @@ Endpoints:
   GET /api/sporadic-e  LONG events (sporadic-E / interference catalog)
   GET /sporadic-e    sporadic-E / propagation log page (rate chart + LONG
                      events); alias /sporadic
-  GET /api/sstv      decoded ISS SSTV image list
-  GET /sstv-images/* decoded SSTV PNGs
-  GET /iss-sstv      ISS SSTV gallery page
   GET /api/health    JSON status for external monitors
   GET /status        plain-text health line for cron/scripts
 
@@ -339,7 +333,6 @@ h1{font-size:26px;letter-spacing:4px;color:var(--ink);margin:0;font-weight:800;
 #chart{max-width:100%}
 #tooltip{position:absolute;display:none;pointer-events:none;background:#000;border:1px solid var(--border);
   border-radius:5px;padding:6px 9px;font-size:11.5px;color:var(--ink);white-space:nowrap;z-index:5}
-#iss-hits audio{height:28px;max-width:230px;vertical-align:middle}
 /* scrollable table wrappers - fixed-height lists instead of endless stacking */
 .table-scroll{max-height:420px;overflow-y:auto;overscroll-behavior:contain;
   border:1px solid var(--border);border-radius:6px;background:var(--surface)}
@@ -591,28 +584,21 @@ footer a{color:var(--series-level)}
 </div>
 </div>
 
-<h2>ISS Audio Log</h2>
+<h2>ISS Passes</h2>
 <div class="panel">
-<p class="quad-sub" style="margin:0 0 8px">Whenever a pass clears the elevation
-threshold, GRAVES pauses and the dongle retunes to listen for the ISS - any
-above-floor audio during that window (voice, SSTV, APRS packet bursts) is
-saved here.</p>
+<p class="quad-sub" style="margin:0 0 8px">Predicted from the current TLE. Since v2
+the station no longer tunes to the ISS: the receiver stays on 143.050 MHz and meteor
+detection is never interrupted. These passes are for pointing a hand-held, a second
+receiver, or an antenna - not for this station.</p>
 <div class="panel-toolbar">
-  <span class="filter-label">Filter</span>
-  <select id="iss-filter" class="filter-select" title="Filter passes by age">
-    <option value="">All</option>
-    <option value="1">Today</option>
-    <option value="2">Last 2 days</option>
-    <option value="7">Last 7 days</option>
-    <option value="30">Last 30 days</option>
-  </select>
+  <span class="filter-label">Next 72 hours, above 10°</span>
   <span class="spacer"></span>
   <span class="count-chip" id="iss-count"></span>
 </div>
 <div class="table-scroll">
-<table id="iss-hits">
- <thead><tr><th>Pass (UTC)</th><th>Duration</th><th>Groups</th><th>Strength</th><th>Listen</th></tr></thead>
- <tbody><tr><td colspan="5" class="empty">no ISS audio captured yet</td></tr></tbody>
+<table id="iss-passes">
+ <thead><tr><th>Rise (UTC)</th><th>Rise dir</th><th>Max el</th><th>Set dir</th><th>Duration</th></tr></thead>
+ <tbody><tr><td colspan="5" class="empty">prediction loading…</td></tr></tbody>
 </table>
 </div>
 </div>
@@ -620,7 +606,7 @@ saved here.</p>
 <footer>
   Starfall Sentinel — GRAVES meteor-scatter station · build your own from
   <a href="https://github.com/ciberjohn/Starfall-Sentinel" target="_blank" rel="noopener">the public repo on GitHub</a>
-  · <a href="/ping-curves">Ping curves</a> · <a href="/sporadic-e">Sporadic-E log</a> · <a href="/iss-sstv">ISS SSTV gallery</a>
+  · <a href="/ping-curves">Ping curves</a> · <a href="/sporadic-e">Sporadic-E log</a>
 </footer>
 </div>
 <script>
@@ -628,7 +614,7 @@ const CHART_EL = document.getElementById('chart');
 const TOOLTIP = document.getElementById('tooltip');
 const META = document.getElementById('meta');
 const TBODY = document.querySelector('#events tbody');
-const ISS_TBODY = document.querySelector('#iss-hits tbody');
+const ISS_TBODY = document.querySelector('#iss-passes tbody');
 const STARDATE = document.getElementById('stardate');
 const SOUND_BTN = document.getElementById('sound-btn');
 let plot = null;
@@ -925,73 +911,30 @@ async function loadEvents() {
   });
 }
 
-async function loadIssHits() {
-  let d, p;
-  const days = document.getElementById('iss-filter').value;
-  const q = days ? '?days=' + days : '';
+async function loadIssPasses() {
+  let d;
   try {
-    [d, p] = await Promise.all([
-      (await fetch('/api/iss-events' + q)).json(),
-      (await fetch('/api/iss-passes' + q)).json()
-    ]);
+    d = await (await fetch('/api/iss-upcoming')).json();
   } catch (e) {
-    return; // transient network hiccup - keep showing the last good state
+    return; // transient network hiccup - keep the last good table
   }
-  if ((!d.events || d.events.length === 0) && (!p.passes || p.passes.length === 0)) {
-    ISS_TBODY.innerHTML = '<tr><td colspan="5" class="empty">no ISS audio captured yet</td></tr>';
+  const rows = d.passes || [];
+  if (!rows.length) {
+    ISS_TBODY.innerHTML = '<tr><td colspan="5" class="empty">no pass above 10° in the next 72 hours</td></tr>';
     document.getElementById('iss-count').textContent = '0 passes';
     return;
   }
-  // group events under their pass (by pass_aos_utc)
-  const byPass = {};
-  (d.events || []).forEach(ev => {
-    const k = ev.pass_aos_utc || 'unknown';
-    (byPass[k] = byPass[k] || []).push(ev);
-  });
-  const passes = p.passes && p.passes.length
-    ? p.passes.map(pass => ({ ...pass, events: byPass[pass.pass_aos_utc] || [] }))
-    : Object.keys(byPass).map(k => ({ pass_aos_utc: k, pass_clip: '', events: byPass[k] }));
-
-  const evRow = ev => {
-    const start = new Date(ev.utc_start).getTime();
-    let player;
-    if (ev.merged_clip) {
-      player = `<audio controls preload="none" src="${ev.merged_clip}" style="height:28px"></audio>`;
-    } else {
-      player = (ev.clips || []).map(c =>
-        `<audio controls preload="none" src="${c}" style="height:28px;max-width:150px;margin:1px 2px 1px 0"></audio>`
-      ).join('');
-    }
-    let visuals = '';
-    if (ev.spectrogram) {
-      visuals += `<a href="${ev.spectrogram}" target="_blank"><img src="${ev.spectrogram}" style="max-height:60px;max-width:150px;border:1px solid var(--border);border-radius:4px;margin-top:2px" alt="spectrogram"></a> `;
-    }
-    if (ev.aprs_text) {
-      visuals += `<div style="font-size:10px;color:var(--ink-muted);max-width:300px">${ev.aprs_text}</div>`;
-    }
-    return `<tr style="border-top:1px dashed var(--border)"><td class="num" style="padding-left:24px">${fmtUTC(start)}</td>` +
-      `<td class="num">${ev.duration_s} s</td>` +
-      `<td class="num">${ev.n_hits}</td>` +
-      `<td class="num">+${ev.peak_db_over_floor} dB</td>` +
-      `<td>${player}${visuals} ${ev.note || ''}</td></tr>`;
-  };
-
-  ISS_TBODY.innerHTML = passes.map(pass => {
-    const start = new Date((pass.events[0] || {}).utc_start || pass.pass_start).getTime();
-    const clip = pass.pass_clip
-      ? `<audio controls preload="none" src="${pass.pass_clip}" style="height:28px"></audio>`
-      : '';
-    const groups = pass.events.length
-      ? `<details style="margin-top:3px"><summary style="font-size:10px;color:var(--ink-muted);cursor:pointer">${pass.events.length} transmission group(s), ${pass.n_hits || ''} clips — show/hide</summary>` +
-        `<table style="width:100%;border-collapse:collapse">${pass.events.map(evRow).join('')}</table></details>`
-      : '';
-    return `<tr><td class="num"><b>Pass</b> ${fmtUTC(start)}</td>` +
-      `<td class="num">${pass.duration_s || ''} s</td>` +
-      `<td class="num">${pass.n_events || pass.events.length} group(s)</td>` +
-      `<td class="num">+${pass.peak_db_over_floor || ''} dB</td>` +
-      `<td>${clip}${groups}</td></tr>`;
+  ISS_TBODY.innerHTML = rows.map(p => {
+    const rise = new Date(p.aos_utc).getTime();
+    const mins = Math.floor(p.duration_s / 60), secs = p.duration_s % 60;
+    return `<tr><td class="num">${fmtUTC(rise)}</td>` +
+      `<td class="num">${p.aos_az_compass} ${p.aos_az_deg}°</td>` +
+      `<td class="num">${p.max_el_deg}°</td>` +
+      `<td class="num">${p.los_az_compass} ${p.los_az_deg}°</td>` +
+      `<td class="num">${mins}m${String(secs).padStart(2, '0')}s</td></tr>`;
   }).join('');
-  document.getElementById('iss-count').textContent = passes.length + ' pass' + (passes.length === 1 ? '' : 'es');
+  document.getElementById('iss-count').textContent = rows.length + ' pass' + (rows.length === 1 ? '' : 'es');
+}
 }
 
 let resizeTimer = null;
@@ -1097,10 +1040,9 @@ visLoop(loadLive, 2000);
 visLoop(loadEvents, 5000);
 visLoop(updateStardate, 1000);
 visLoop(loadQuadrants, 60000);
-visLoop(loadIssHits, 30000);
+visLoop(loadIssPasses, 600000);
 visLoop(loadRate, 60000);
 document.getElementById('events-filter').addEventListener('change', loadEvents);
-document.getElementById('iss-filter').addEventListener('change', loadIssHits);
 </script>
 </body>
 </html>
@@ -1269,40 +1211,6 @@ setInterval(loadRate,60000);setInterval(loadEvents,30000);loadRate();loadEvents(
 </html>
 """
 
-SSTV_PAGE = """<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>ISS SSTV Gallery — Starfall Sentinel</title>
-<style>
- body{background:#0d0d0d;color:#c3c2b7;font-family:system-ui,sans-serif;margin:0;padding:18px}
- h1{font-size:20px;letter-spacing:3px;color:#fff;margin:0 0 4px}
- .sub{color:#898781;font-size:12px;margin-bottom:12px}
- a{color:#3987e5}
- .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:12px}
- .card{background:#1a1a19;border:1px solid rgba(255,255,255,.1);border-radius:8px;padding:10px}
- .card img{width:100%;border-radius:4px;display:block}
- .cap{font-size:11.5px;color:#898781;margin-top:6px;font-family:ui-monospace,Menlo,monospace}
- .empty{color:#898781;font-size:13px}
-</style>
-</head>
-<body>
-<h1>ISS SSTV GALLERY</h1>
-<div class="sub">Images decoded from ISS audio clips (Robot 36 / Martin / Scottie SSTV on 145.800 MHz). <a href="/">← back to the dashboard</a></div>
-<div class="grid" id="grid"><div class="empty">no decoded images yet — they appear here after each ISS pass</div></div>
-<script>
-async function load(){
-  const d=await (await fetch('/api/sstv')).json();
-  const g=document.getElementById('grid');
-  if(!d.images.length){g.innerHTML='<div class="empty">no decoded images yet</div>';return;}
-  g.innerHTML=d.images.map(i=>'<div class="card"><img src="'+i.image_url+'" alt="SSTV '+i.utc+'"><div class="cap">'+i.utc+' · '+i.mode+'</div></div>').join('');
-}
-setInterval(load,60000);load();
-</script>
-</body>
-</html>
-"""
 
 RENDERED_PAGE = PAGE  # replaced by render_page() in main(), once config is loaded
 
@@ -1434,22 +1342,6 @@ def sporadic_e_payload(data_dir, limit=100):
         if len(events) >= limit:
             break
     return {"events": events}
-
-
-def sstv_payload(data_dir, limit=24):
-    """Decoded ISS SSTV images (newest first)."""
-    imgs = []
-    path = os.path.join(data_dir, "iss_sstv.csv")
-    for ln in reversed(tail_lines(path, 500)):
-        row = next(csv.reader([ln]))
-        if len(row) >= 4 and row[0].startswith("20"):
-            imgs.append({
-                "utc": row[0], "clip": row[1], "mode": row[2],
-                "image": row[3], "image_url": f"/sstv-images/{row[3]}",
-            })
-        if len(imgs) >= limit:
-            break
-    return {"images": imgs}
 
 
 def _parse_curve_rows(f):
@@ -1744,120 +1636,31 @@ def archive_payload(data_dir):
     return {"archives": months}
 
 
-def iss_hits_payload(data_dir):
-    hits = []
-    path = os.path.join(data_dir, "iss_hits.csv")
-    for ln in reversed(tail_lines(path, 1000)):
-        row = next(csv.reader([ln]))
-        if len(row) >= 9 and row[0].startswith("20"):
-            hits.append({
-                "utc": row[0], "local": row[1], "pass_aos_utc": row[2],
-                "duration_ms": row[3], "peak_db_over_floor": row[4],
-                "peak_level_db": row[5], "floor_db": row[6],
-                "frequency": row[7], "clip_url": f"/iss-clips/{row[8]}",
-            })
-        if len(hits) >= 20:
-            break
-    return {"hits": hits}
-
-
-def iss_events_payload(data_dir, days=None):
-    """Clustered ISS events from iss_events.csv (written by iss_recorder.py).
-    Each row aggregates consecutive hits whose start-time gap < event_gap_s."""
-    events = []
-    path = os.path.join(data_dir, "iss_events.csv")
-    cutoff = None
-    if days:
-        cutoff = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=days)
-    # also load the decode log to attach decode data per clip
-    decodes = {}
-    dpath = os.path.join(data_dir, "iss_decodes.csv")
-    for ln in reversed(tail_lines(dpath, 2000)):
-        row = next(csv.reader([ln]))
-        if len(row) >= 2 and row[0].startswith("iss_"):
-            decodes[row[0]] = row  # clip_file -> row
-    for ln in reversed(tail_lines(path, 1000)):
-        row = next(csv.reader([ln]))
-        if len(row) >= 11 and row[0].startswith("20"):
-            if cutoff is not None:
-                try:
-                    ev_start = datetime.datetime.strptime(row[0], "%Y-%m-%dT%H:%M:%S.%fZ")
-                    ev_start = ev_start.replace(tzinfo=datetime.timezone.utc)
-                except ValueError:
-                    continue
-                if ev_start < cutoff:
-                    continue
-            clips = [f"/iss-clips/{c}" for c in row[9].split(",") if c]
-            # row[10] is merged_clip (newer logs); row[11] note. Older rows
-            # written before merged clips have note at index 10.
-            merged = row[10] if len(row) >= 12 else ""
-            note = row[11] if len(row) >= 12 else row[10]
-            events.append({
-                "utc_start": row[0], "utc_end": row[1], "pass_aos_utc": row[2],
-                "duration_s": row[3], "n_hits": row[4],
-                "peak_db_over_floor": row[5], "peak_level_db": row[6],
-                "floor_db": row[7], "frequency": row[8],
-                "clips": clips,
-                "merged_clip": f"/iss-clips/{merged}" if merged else "",
-                "note": note,
-                "spectrogram": "",
-                "aprs_text": "",
-            })
-            # attach decoded info for the merged clip (or first clip)
-            clip_key = merged if merged else (row[9].split(",")[0] if row[9] else "")
-            if clip_key and clip_key in decodes:
-                dr = decodes[clip_key]
-                events[-1]["spectrogram"] = f"/iss-clips/{dr[1]}" if len(dr) > 1 and dr[1] else ""
-                events[-1]["aprs_text"] = dr[5] if len(dr) > 5 else ""
-        if len(events) >= 20:
-            break
-    return {"events": events}
-
-
-def iss_passes_payload(data_dir, limit=20, days=None):
-    """Pass-level ISS events: one row per AOS window, with the transmission
-    groups nested under it. Reads iss_passes.csv (written by iss_recorder.py
-    at the end of each pass)."""
-    passes = []
-    ppath = os.path.join(data_dir, "iss_passes.csv")
-    cutoff = None
-    if days:
-        cutoff = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=days)
-    for ln in reversed(tail_lines(ppath, 500)):
-        row = next(csv.reader([ln]))
-        if len(row) >= 11 and row[0].startswith("20"):
-            if cutoff is not None:
-                try:
-                    pass_dt = datetime.datetime.strptime(row[0], "%Y-%m-%dT%H:%M:%SZ")
-                    pass_dt = pass_dt.replace(tzinfo=datetime.timezone.utc)
-                except ValueError:
-                    try:
-                        pass_dt = datetime.datetime.strptime(row[0], "%Y-%m-%dT%H:%M:%S.%fZ")
-                        pass_dt = pass_dt.replace(tzinfo=datetime.timezone.utc)
-                    except ValueError:
-                        continue
-                if pass_dt < cutoff:
-                    continue
-            clip_wav = row[10] if row[10] else ""
-            clip_url = ""
-            if clip_wav:
-                if os.path.exists(os.path.join(data_dir, "iss_clips", clip_wav)):
-                    clip_url = f"/iss-clips/{clip_wav}"
-                else:
-                    # retention may have transcoded the WAV to MP3
-                    mp3 = os.path.splitext(clip_wav)[0] + ".mp3"
-                    if os.path.exists(os.path.join(data_dir, "iss_clips", mp3)):
-                        clip_url = f"/iss-clips/{mp3}"
-            passes.append({
-                "pass_aos_utc": row[0], "pass_start": row[1], "pass_end": row[2],
-                "duration_s": row[3], "n_events": row[4], "n_hits": row[5],
-                "peak_db_over_floor": row[6], "peak_level_db": row[7],
-                "floor_db": row[8], "frequency": row[9],
-                "pass_clip": clip_url,
-            })
-        if len(passes) >= limit:
-            break
-    return {"passes": passes}
+def iss_upcoming_payload(n=8, search_hours=72, min_elevation_deg=10.0):
+    """Next ISS passes from the current TLE. Prediction only: since v2 the
+    station does not tune to the ISS, so this reads no radio and no clips."""
+    sat = satpass.KNOWN_SATELLITES["iss"]
+    try:
+        elts = satpass.parse_tle(satpass.fetch_tle(
+            sat["norad_id"], cache_path=os.path.join(DATA_DIR, "iss_tle.txt")))
+        passes = satpass.next_passes(
+            elts, STATION["lat"], STATION["lon"],
+            min_elevation_deg=min_elevation_deg,
+            search_hours=search_hours, n=n)
+    except Exception as exc:  # a TLE fetch or propagation failure is not fatal
+        return {"available": False, "error": str(exc), "passes": []}
+    out = []
+    for p in passes:
+        out.append({
+            "aos_utc": p["aos"].strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "aos_az_deg": p["aos_az_deg"],
+            "aos_az_compass": satpass.compass_name(p["aos_az_deg"]),
+            "max_el_deg": p["max_el_deg"],
+            "los_az_deg": p["los_az_deg"],
+            "los_az_compass": satpass.compass_name(p["los_az_deg"]),
+            "duration_s": p["duration_s"],
+        })
+    return {"available": True, "passes": out}
 
 
 def health_payload(data_dir):
@@ -1918,43 +1721,8 @@ class Handler(BaseHTTPRequestHandler):
                 except ValueError:
                     days = None
             self._send_json(pings_payload(self.server.data_dir, days=days))
-        elif route == "/api/iss-hits":
-            self._send_json(iss_hits_payload(self.server.data_dir))
-        elif route == "/api/iss-events":
-            qs = parse_qs(urlparse(self.path).query)
-            days = None
-            if qs.get("days"):
-                try:
-                    days = max(1, min(30, int(qs["days"][0])))
-                except ValueError:
-                    days = None
-            self._send_json(iss_events_payload(self.server.data_dir, days=days))
-        elif route == "/api/iss-passes":
-            qs = parse_qs(urlparse(self.path).query)
-            days = None
-            if qs.get("days"):
-                try:
-                    days = max(1, min(30, int(qs["days"][0])))
-                except ValueError:
-                    days = None
-            self._send_json(iss_passes_payload(self.server.data_dir, days=days))
-        elif route.startswith("/iss-clips/"):
-            # basename() strips any path components (traversal-proof); the
-            # prefix/suffix check confines this to files iss_recorder.py
-            # actually writes, not an arbitrary-file-read primitive
-            fname = os.path.basename(route[len("/iss-clips/"):])
-            if fname.startswith("iss_") and (fname.endswith(".wav") or fname.endswith(".bmp") or fname.endswith(".png") or fname.endswith(".mp3")):
-                if fname.endswith(".wav"):
-                    mime = "audio/wav"
-                elif fname.endswith(".mp3"):
-                    mime = "audio/mpeg"
-                elif fname.endswith(".png"):
-                    mime = "image/png"
-                else:
-                    mime = "image/bmp"
-                self._send_file(os.path.join(self.server.data_dir, "iss_clips", fname), mime)
-            else:
-                self.send_error(404)
+        elif route == "/api/iss-upcoming":
+            self._send_json(iss_upcoming_payload())
         elif route == "/api/quadrants":
             self._send_json(quadrants_payload())
         elif route == "/api/rate":
@@ -1994,17 +1762,6 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(sporadic_e_payload(self.server.data_dir))
         elif route in ("/sporadic-e", "/sporadic"):
             self._send(200, SPORADIC_PAGE.encode(), "text/html; charset=utf-8")
-        elif route == "/api/sstv":
-            self._send_json(sstv_payload(self.server.data_dir))
-        elif route == "/iss-sstv":
-            self._send(200, SSTV_PAGE.encode(), "text/html; charset=utf-8")
-        elif route.startswith("/sstv-images/"):
-            fname = os.path.basename(route[len("/sstv-images/"):])
-            if fname.endswith(".png"):
-                self._send_file(os.path.join(self.server.data_dir, "iss_sstv", fname),
-                                "image/png")
-            else:
-                self.send_error(404)
         elif route == "/api/health":
             self._send_json(health_payload(self.server.data_dir))
         elif route == "/status":

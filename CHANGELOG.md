@@ -1,0 +1,59 @@
+# Changelog
+
+## v2.0.0 — 2026-10-21 — Meteor only
+
+**The station stops listening to the ISS. It keeps predicting it.**
+
+### What changed
+
+- Removed the ISS receive path: `iss_scheduler.py`, `iss_recorder.py`,
+  `iss_sstv_decode.py`, `sstv_decoder.py`, the `graves-iss*` and `iss-sstv*`
+  units and timers, the clip-retention tiers, and the `/api/iss-*`, `/iss-clips`,
+  `/api/sstv`, `/sstv-images` and `/iss-sstv` endpoints.
+- Removed the ISS audio log and the SSTV gallery from the dashboard.
+- Added `/api/iss-upcoming` and an **ISS Passes** table: the next eight passes
+  over 72 hours above 10°, from the TLE, touching no radio.
+- Removed the `[iss]`, `[sstv]` and ISS parts of `[retention]` from
+  `config.ini.example`.
+- `satpass.fetch_tle()` now walks a source chain — Celestrak, then
+  wheretheiss.at, then tle.ivanstanojevic.me — before falling back to a stale
+  disk cache. Celestrak returned HTTP 500 and timed out from this estate during
+  the migration, which would otherwise have emptied the pass table silently.
+
+### Why
+
+The ISS subsystem had run 40 passes since 5 August: 200 hits, 435 decode rows,
+327 spectrogram BMPs, and **zero SSTV images**. What it did produce was 219 MB
+of mostly-noise clips and a decode pipeline to maintain.
+
+The obvious argument — that retuning the dongle costs meteor coverage — turns
+out to be small: 33.4 minutes across eleven weeks. That is not why this change
+was made, and it would be dishonest to sell it that way. The change is about
+maintenance cost: a second receiver mode, three decoders, a retention policy and
+a gallery, all in service of an output that never once appeared.
+
+One dongle, one owner. With the ISS path gone the receiver never leaves
+143.050 MHz, which is also the simplest possible failure surface for a station
+that is meant to run unattended.
+
+### What you keep
+
+- Meteor detection at 143.050 MHz, uninterrupted, with the same alerts,
+  ping curves, sporadic-E log and IMO report.
+- ISS pass predictions on the dashboard — useful for pointing a hand-held or a
+  second receiver, which is what the passes were ever actually good for here.
+- All historical CSVs (`iss_passes.csv`, `iss_hits.csv`, `iss_events.csv`,
+  `iss_decodes.csv`) are untouched. Only the audio/bitmap clips were deleted,
+  at the owner's explicit instruction.
+
+### Upgrading
+
+Existing installs should disable the retired units before updating:
+
+```bash
+systemctl --user disable --now graves-iss.service \
+  graves-iss-decoder.timer graves-iss-retention.timer iss-sstv.timer
+```
+
+`deploy.sh` no longer installs them. Any `[iss]`, `[sstv]` or ISS retention keys
+left in an existing `config.ini` are ignored and can be deleted.
