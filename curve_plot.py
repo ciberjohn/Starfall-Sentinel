@@ -1,30 +1,111 @@
 #!/usr/bin/env python3
-"""Ping-curve PNG renderer - pure stdlib, no dependencies.
+"""Event PNG renderer, in the style of the Echoes meteor-scatter software.
 
-Reads a curve CSV (t_ms,db,floor) written by detector.py and renders a
-dark-themed strip-chart PNG (signal line + dashed noise floor) for Discord
-webhook attachments. PNG encoding reuses sstv_decoder.write_png (stdlib
-zlib/struct). No text is drawn (no font in stdlib) - the webhook message
-text carries the stats.
+Pure stdlib. Renders one event for the Discord attachment: a waterfall
+(Doppler across, time upwards) beside its power profile, both on the same
+time axis. S is red, N is cyan, the detection threshold is yellow. Events
+without a saved spectrum get the power profile alone, time running across.
 
 Usage:
-  python3 curve_plot.py curve.csv [out.png]
-  (importable: plot_curve(csv_path, title=..., out_path=None) -> png path)
+  python3 curve_plot.py data/ping_curves/CURVE.csv [out.png]
+  (importable: plot_curve(csv_path, out_path=None, ...) -> png path)
 """
 
+import base64
 import csv
+import math
 import os
+import struct
 import sys
+import zlib
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from sstv_decoder import write_png  # noqa: E402
+import spectrum  # noqa: E402
 
-BG = (14, 14, 14)
-GRID = (40, 40, 40)
-SIGNAL = (57, 135, 229)     # #3987e5
-FLOOR = (150, 150, 150)
-FRAME = (80, 80, 80)
-MARGIN = 28
+BG = (0, 0, 0)
+GRID = (48, 48, 48)
+FRAME = (105, 105, 105)
+TEXT = (200, 200, 200)
+SIGNAL = (255, 0, 0)
+FLOOR = (0, 255, 255)
+THRESHOLD = (255, 255, 0)
+
+# Echoes' own waterfall colours, blended here into a continuous scale.
+# Keep in step with static/echoes.js.
+PALETTE = [(0, 0, 0), (0, 0, 255), (128, 0, 128), (255, 165, 0),
+           (255, 255, 0), (255, 255, 255)]
+RANGE_DB = 40.0  # colour scale: median (noise) = black, +RANGE_DB = white
+
+# 5x7 glyphs, one 5-bit row per entry - only what the axis labels need
+FONT = {
+    "0": (14, 17, 19, 21, 25, 17, 14), "1": (4, 12, 4, 4, 4, 4, 14),
+    "2": (14, 17, 1, 2, 4, 8, 31), "3": (31, 2, 4, 2, 1, 17, 14),
+    "4": (2, 6, 10, 18, 31, 2, 2), "5": (31, 16, 30, 1, 1, 17, 14),
+    "6": (6, 8, 16, 30, 17, 17, 14), "7": (31, 1, 2, 4, 8, 8, 8),
+    "8": (14, 17, 17, 14, 17, 17, 14), "9": (14, 17, 17, 15, 1, 2, 12),
+    "+": (0, 4, 4, 31, 4, 4, 0), "-": (0, 0, 0, 31, 0, 0, 0),
+    ".": (0, 0, 0, 0, 0, 12, 12), " ": (0,) * 7,
+    "B": (30, 17, 17, 30, 17, 17, 30), "D": (28, 18, 17, 17, 17, 18, 28),
+    "E": (31, 16, 16, 30, 16, 16, 31), "H": (17, 17, 17, 31, 17, 17, 17),
+    "L": (16, 16, 16, 16, 16, 16, 31), "N": (17, 25, 21, 19, 17, 17, 17),
+    "O": (14, 17, 17, 17, 17, 17, 14), "P": (30, 17, 17, 30, 16, 16, 16),
+    "R": (30, 17, 17, 30, 20, 18, 17), "S": (15, 16, 16, 14, 1, 1, 30),
+    "Z": (31, 1, 2, 4, 8, 16, 31), "s": (0, 0, 15, 16, 14, 1, 30),
+}
+
+
+class Image:
+    def __init__(self, width, height):
+        self.w, self.h = width, height
+        self.px = bytearray(bytes(BG) * (width * height))
+
+    def dot(self, x, y, color):
+        if 0 <= x < self.w and 0 <= y < self.h:
+            i = (y * self.w + x) * 3
+            self.px[i:i + 3] = bytes(color)
+
+    def line(self, x0, y0, x1, y1, color, thick=1):
+        n = max(1, math.ceil(max(abs(x1 - x0), abs(y1 - y0))))
+        for i in range(n + 1):
+            x = int(x0 + (x1 - x0) * i / n)
+            y = int(y0 + (y1 - y0) * i / n)
+            for t in range(thick):
+                self.dot(x + t, y, color)
+
+    def frame(self, x, y, w, h):
+        self.line(x, y, x + w, y, FRAME)
+        self.line(x, y + h, x + w, y + h, FRAME)
+        self.line(x, y, x, y + h, FRAME)
+        self.line(x + w, y, x + w, y + h, FRAME)
+
+    def text(self, x, y, s, color=TEXT, align="left", scale=2):
+        """align is relative to x; y is the vertical centre."""
+        width = (len(s) * 6 - 1) * scale
+        x -= {"left": 0, "center": width // 2, "right": width}[align]
+        y -= 7 * scale // 2
+        for ch in s:
+            for ry, bits in enumerate(FONT[ch]):
+                for rx in range(5):
+                    if bits >> (4 - rx) & 1:
+                        for k in range(scale * scale):
+                            self.dot(int(x) + rx * scale + k % scale,
+                                     int(y) + ry * scale + k // scale, color)
+            x += 6 * scale
+
+    def save(self, path):
+        def chunk(tag, data):
+            body = tag + data
+            return (struct.pack(">I", len(data)) + body
+                    + struct.pack(">I", zlib.crc32(body)))
+        stride = self.w * 3
+        raw = b"".join(b"\0" + self.px[y * stride:(y + 1) * stride]
+                       for y in range(self.h))
+        with open(path, "wb") as f:
+            f.write(b"\x89PNG\r\n\x1a\n"
+                    + chunk(b"IHDR", struct.pack(">IIBBBBB", self.w, self.h,
+                                                 8, 2, 0, 0, 0))
+                    + chunk(b"IDAT", zlib.compress(raw, 6))
+                    + chunk(b"IEND", b""))
 
 
 def parse_curve(path):
@@ -39,141 +120,163 @@ def parse_curve(path):
     return ts, dbs, floors
 
 
-def smooth_vals(ts, vals):
-    """Display-only moving average (peak-preserving) so echo envelopes read
-    smoothly. The window scales with the median sample interval so a 100 Hz
-    curve gets the same ~250 ms smoothing as a legacy 20 Hz one. Stats are
-    never computed from this."""
-    if len(vals) < 3:
-        return vals
-    dt = 50.0
-    if len(ts) >= 2:
-        dts = sorted(ts[i + 1] - ts[i] for i in range(len(ts) - 1))
-        dt = dts[len(dts) // 2] or 50.0
-    w = max(3, int(round(5 * 50.0 / dt)))
-    out = vals[:]
-    win = w // 2
-    for i in range(len(vals)):
-        lo, hi = max(0, i - win), min(len(vals) - 1, i + win)
-        out[i] = sum(vals[lo:hi + 1]) / (hi - lo + 1)
-    pk = max(vals)
-    out[vals.index(pk)] = max(out[vals.index(pk)], pk)
-    return out
-
-
-def spline_samples(xs, ys, steps=8):
-    """Catmull-Rom spline, densely sampled (for smooth curve rendering)."""
+def ticks(lo, hi, target):
+    """Round-numbered tick values inside [lo, hi]."""
+    raw = max(1e-9, (hi - lo) / target)
+    mag = 10.0 ** math.floor(math.log10(raw))
+    step = next(m * mag for m in (1, 2, 5, 10) if m * mag >= raw)
+    k = math.ceil(lo / step - 1e-9)
     out = []
-    n = len(xs)
-    if n < 2:
-        return list(zip(xs, ys))
-    if n < 4:
-        return list(zip(xs, ys))
-    for i in range(n - 1):
-        x0, y0 = xs[max(i - 1, 0)], ys[max(i - 1, 0)]
-        x1, y1 = xs[i], ys[i]
-        x2, y2 = xs[i + 1], ys[i + 1]
-        x3, y3 = xs[min(i + 2, n - 1)], ys[min(i + 2, n - 1)]
-        for s in range(steps):
-            t = s / steps
-            t2, t3 = t * t, t * t * t
-            x = 0.5 * ((2 * x1) + (-x0 + x2) * t +
-                       (2 * x0 - 5 * x1 + 4 * x2 - x3) * t2 +
-                       (-x0 + 3 * x1 - 3 * x2 + x3) * t3)
-            y = 0.5 * ((2 * y1) + (-y0 + y2) * t +
-                       (2 * y0 - 5 * y1 + 4 * y2 - y3) * t2 +
-                       (-y0 + 3 * y1 - 3 * y2 + y3) * t3)
-            out.append((x, y))
-    out.append((xs[-1], ys[-1]))
+    while k * step <= hi + 1e-9:
+        out.append(k * step)
+        k += 1
     return out
 
 
-def plot_curve(csv_path, title="", out_path=None, width=640, height=240):
+def color_lut(rows, db_step):
+    """256 RGB triplets for spectrum bytes, black at the median level."""
+    hist = [0] * 256
+    for r in rows:
+        for v in r:
+            hist[v] += 1
+    half, ref, acc = sum(hist) / 2, 0, 0
+    for v, n in enumerate(hist):
+        acc += n
+        if acc >= half:
+            ref = v
+            break
+    lut = []
+    for v in range(256):
+        f = min(1.0, max(0.0, (v - ref) * db_step / RANGE_DB))
+        f *= len(PALETTE) - 1
+        i = min(len(PALETTE) - 2, int(f))
+        lut.append(bytes(int(a + (b - a) * (f - i))
+                         for a, b in zip(PALETTE[i], PALETTE[i + 1])))
+    return lut
+
+
+def event_start_ms(csv_path, default):
+    """Trigger time on the curve's clock, from <stamp>_<start_ms>.csv."""
+    tail = os.path.splitext(os.path.basename(csv_path))[0].rpartition("_")[2]
+    return float(tail) if tail.isdigit() else default
+
+
+def fmt(v, sign=False):
+    s = f"{v:+.1f}" if sign else f"{v:.1f}"
+    return "0" if float(s) == 0 else s[:-2] if s.endswith(".0") else s
+
+
+def plot_curve(csv_path, out_path=None, spectrum_dir=None, threshold_db=10.0,
+               width=900, height=400):
     ts, dbs, floors = parse_curve(csv_path)
     if len(dbs) < 2:
         raise ValueError(f"curve {csv_path} has no data")
     if out_path is None:
         out_path = os.path.splitext(csv_path)[0] + ".png"
+    if spectrum_dir is None:
+        spectrum_dir = os.path.join(
+            os.path.dirname(os.path.dirname(os.path.abspath(csv_path))),
+            "ping_spectra")
+    doc = spectrum.load_event(spectrum_dir, os.path.basename(csv_path))
 
-    img = bytearray(width * height * 3)
+    img = Image(width, height)
+    zero = event_start_ms(csv_path, ts[0])
+    t0, t1 = ts[0], max(ts[-1], ts[0] + 1)
+    lo = min(min(dbs), min(floors)) - 1.0
+    hi = max(max(dbs), max(floors) + threshold_db) + 1.0
+    left, top, bottom = 76, 34, 52
+    ph = height - top - bottom
+    s_ticks = [(zero + s * 1000, fmt(s, sign=True))
+               for s in ticks((t0 - zero) / 1000, (t1 - zero) / 1000, 6)]
+    db_ticks = ticks(lo, hi, 5)
 
-    def px(x, y, color):
-        if 0 <= x < width and 0 <= y < height:
-            i = (y * width + x) * 3
-            img[i] = color[0]
-            img[i + 1] = color[1]
-            img[i + 2] = color[2]
+    if doc:
+        rows = [base64.b64decode(r) for r in doc["rows"]]
+        ww = int((width - left) * 0.60)
+        px0 = left + ww + 18
+        pw = width - px0 - 16
+        n, st = doc["bins"], doc["t_ms"]
+        lut = color_lut(rows, doc["db_step"])
+        cols = [x * n // ww for x in range(ww)]
 
-    def fill(c):
-        for i in range(0, len(img), 3):
-            img[i] = c[0]
-            img[i + 1] = c[1]
-            img[i + 2] = c[2]
+        def ty(t):
+            return top + (t1 - t) / (t1 - t0) * ph
 
-    fill(BG)
+        k = len(rows) - 1
+        for y in range(ph):
+            t = t1 - (y + 0.5) / ph * (t1 - t0)
+            while k > 0 and st[k] > t:
+                k -= 1
+            r = rows[k]
+            i = ((top + y) * width + left) * 3
+            img.px[i:i + ww * 3] = b"".join([lut[r[c]] for c in cols])
+        span = n * doc["df_hz"]
+        f_left = doc["f0_hz"] - doc["df_hz"] / 2
+        for f in ticks(f_left, f_left + span, 6):
+            x = left + (f - f_left) / span * ww
+            img.line(x, top + ph, x, top + ph + 5, FRAME)
+            if left + 24 < x < left + ww - 24:
+                img.text(x, top + ph + 16, fmt(f, sign=True), align="center")
+        img.text(left + ww // 2, height - 12, "DOPPLER HZ", align="center")
+        img.frame(left, top, ww, ph)
 
-    # scale
-    t0, t1 = ts[0], ts[-1]
-    if t1 - t0 < 1:
-        t1 = t0 + 1
-    lo = min(min(dbs), min(floors)) - 2.0
-    hi = max(max(dbs), max(floors)) + 2.0
-    if hi - lo < 4:
-        hi = lo + 4
-    iw, ih = width - 2 * MARGIN, height - 2 * MARGIN
+        def tx(d):
+            return px0 + (d - lo) / (hi - lo) * pw
 
-    def tx(t):
-        return MARGIN + (t - t0) / (t1 - t0) * iw
+        for t, label in s_ticks:
+            img.line(left - 5, ty(t), left, ty(t), FRAME)
+            img.line(px0, ty(t), px0 + pw, ty(t), GRID)
+            img.text(left - 8, ty(t), label + "s", align="right")
+        for d in db_ticks:
+            img.line(tx(d), top, tx(d), top + ph, GRID)
+            img.text(tx(d), top + ph + 16, fmt(d), align="center")
 
-    def ty(d):
-        return MARGIN + (hi - d) / (hi - lo) * ih
+        def at(t, d):
+            return tx(d), ty(t)
+    else:
+        px0, pw = left, width - left - 24
 
-    # grid (4 x-lines, 4 y-lines)
-    for k in range(1, 5):
-        x = MARGIN + iw * k // 5
-        for y in range(MARGIN, MARGIN + ih):
-            px(int(x), y, GRID)
-        y = MARGIN + ih * k // 5
-        for x in range(MARGIN, MARGIN + iw):
-            px(x, int(y), GRID)
+        def tx(t):
+            return px0 + (t - t0) / (t1 - t0) * pw
 
-    # frame
-    for x in range(MARGIN, MARGIN + iw):
-        px(x, MARGIN, FRAME)
-        px(x, MARGIN + ih - 1, FRAME)
-    for y in range(MARGIN, MARGIN + ih):
-        px(MARGIN, y, FRAME)
-        px(MARGIN + iw - 1, y, FRAME)
+        def dy(d):
+            return top + (hi - d) / (hi - lo) * ph
 
-    # noise floor - dashed (smoothed)
-    prev = None
-    for (t, d) in spline_samples(ts, floors):
-        x, y = tx(t), ty(d)
-        if prev is not None:
-            x0, y0, x1, y1 = prev[0], prev[1], x, y
-            n = max(1, int(abs(x1 - x0)))
-            for i in range(1, n + 1):
-                if (i // 6) % 2 == 0:
-                    xx = x0 + (x1 - x0) * i / n
-                    yy = y0 + (y1 - y0) * i / n
-                    px(int(xx), int(yy), FLOOR)
-        prev = (x, y)
+        for t, label in s_ticks:
+            img.line(tx(t), top, tx(t), top + ph, GRID)
+            img.text(tx(t), top + ph + 16, label + "s", align="center")
+        for d in db_ticks:
+            img.line(px0, dy(d), px0 + pw, dy(d), GRID)
+            img.text(px0 - 8, dy(d), fmt(d), align="right")
 
-    # signal polyline (Catmull-Rom smoothed so echoes look curved)
-    dbs_disp = smooth_vals(ts, dbs)
-    prev = None
-    for (t, d) in spline_samples(ts, dbs_disp):
-        x, y = tx(t), ty(d)
-        if prev is not None:
-            x0, y0, x1, y1 = prev[0], prev[1], x, y
-            n = max(1, int(max(abs(x1 - x0), abs(y1 - y0))))
-            for i in range(0, n + 1):
-                xx = x0 + (x1 - x0) * i / n
-                yy = y0 + (y1 - y0) * i / n
-                px(int(xx), int(yy), SIGNAL)
-        prev = (x, y)
+        def at(t, d):
+            return tx(t), dy(d)
 
-    write_png(out_path, width, height, bytes(img))
+    def trace(vals, color, **kw):
+        pts = [at(t, d) for t, d in zip(ts, vals)]
+        for a, b in zip(pts, pts[1:]):
+            img.line(*a, *b, color, **kw)
+
+    trace(floors, FLOOR, thick=2)
+    # dashes run by sample index: segments are too short to dash singly
+    pts = [at(t, d + threshold_db) for t, d in zip(ts, floors)]
+    for k, (a, b) in enumerate(zip(pts, pts[1:])):
+        if (k * 24 // len(pts)) % 2 == 0:
+            img.line(*a, *b, THRESHOLD, thick=2)
+    trace(dbs, SIGNAL, thick=2)
+    img.frame(px0, top, pw, ph)
+    if doc:
+        img.text(px0 + pw // 2, height - 12, "DB", align="center")
+    else:
+        img.text(px0 - 8, 17, "DB", align="right")
+    x = px0
+    for color, label in ((SIGNAL, "S"), (FLOOR, "N"),
+                         (THRESHOLD, f"N+{fmt(threshold_db)} DB")):
+        img.line(x, 16, x + 18, 16, color, thick=1)
+        img.line(x, 17, x + 18, 17, color, thick=1)
+        img.text(x + 26, 17, label)
+        x += 26 + (len(label) + 1) * 12 + 8
+    img.save(out_path)
     return out_path
 
 

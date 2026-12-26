@@ -8,6 +8,7 @@ only - runs on the Pi/laptop acquisition host next to detector.py.
 Endpoints:
   GET /              dashboard page (uPlot strip chart, auto-refresh)
   GET /api/live      latest power/floor samples (last ~12 min)
+  GET /api/spectrum  live waterfall rows (?since=epoch_ms for new ones only)
   GET /api/pings     recent events (last 50)
   GET /api/quadrants space weather + meteor shower forecast + station bearing
                      + next ISS pass
@@ -51,6 +52,7 @@ TAIL_CHUNK = 256 * 1024
 
 sys.path.insert(0, HERE)
 from bearing import bearing_deg, compass_name, distance_km  # noqa: E402 - needs HERE on sys.path first
+import spectrum  # noqa: E402 - needs HERE on sys.path first
 import satpass  # noqa: E402 - needs HERE on sys.path first
 
 DATA_DIR = os.path.join(HERE, "data")  # replaced by --data-dir in main()
@@ -66,6 +68,8 @@ STATION_DEFAULTS = {
     "target_lat": 47.351, "target_lon": 5.515,
 }
 STATION = dict(STATION_DEFAULTS)
+# Detection thresholds drawn on the charts; replaced from [detector] in main()
+THRESHOLDS = {"threshold_db": 10.0, "end_margin_db": 3.0}
 BEARING_DEG = 0
 DISTANCE_KM = 0
 COMPASS_POINT = "N"
@@ -83,6 +87,16 @@ def load_station_config(config_path):
     for k in ("lat", "lon", "target_lat", "target_lon"):
         cfg[k] = float(cfg[k])
     return cfg
+
+
+def load_thresholds(config_path):
+    out = dict(THRESHOLDS)
+    if config_path and os.path.exists(config_path):
+        cp = configparser.ConfigParser(interpolation=None)
+        cp.read(config_path)
+        for k in out:
+            out[k] = cp.getfloat("detector", k, fallback=out[k])
+    return out
 
 
 def apply_station_config(cfg):
@@ -276,6 +290,7 @@ PAGE = """<!doctype html>
 <title>STARFALL SENTINEL — GRAVES Meteor Watch</title>
 <link rel="stylesheet" href="/static/uPlot.min.css">
 <script src="/static/uPlot.iife.min.js"></script>
+<script src="/static/echoes.js"></script>
 <style>
 /* Dark-only by deliberate choice: this page is designed as a 24/7 stream
    overlay / OBS browser source, not a general document, so it commits to one
@@ -289,8 +304,14 @@ PAGE = """<!doctype html>
   --grid:      #2c2c2a;
   --baseline:  #383835;
   --border:    rgba(255,255,255,0.10);
-  --series-level: #3987e5;  /* categorical slot 1 - blue */
-  --series-floor: #199e70;  /* categorical slot 3 - aqua */
+  --series-level: #3987e5;  /* UI accent */
+  /* chart traces: the Echoes meteor-scatter software's own colours, same
+     as COLORS in static/echoes.js */
+  --trace-s: #ff0000;
+  --trace-n: #00ffff;
+  --trace-diff: #ff8c00;
+  --trace-up: #ffff00;
+  --trace-down: #00ff00;
   --good:     #0ca30c;
   --warning:  #fab219;
   --serious:  #ec835a;
@@ -329,9 +350,14 @@ h1{font-size:26px;letter-spacing:4px;color:var(--ink);margin:0;font-weight:800;
 .bad{background:var(--critical);color:var(--critical)}
 .warn{background:var(--warning);color:var(--warning)}
 .panel{background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:12px}
-#chart-wrap{position:relative}
-#chart{max-width:100%}
-#tooltip{position:absolute;display:none;pointer-events:none;background:#000;border:1px solid var(--border);
+#chart-wrap,#waterfall-wrap{position:relative}
+#chart,#chart-diff{max-width:100%;background:#000}
+#chart-diff{margin-top:6px}
+.chart-title{font-size:11px;color:var(--ink-muted);font-family:var(--mono);margin:0 0 6px}
+#waterfall-wrap{margin-bottom:12px}
+#waterfall{display:block;width:100%;height:340px;background:#000;cursor:crosshair}
+.event-canvas{display:block;width:100%;height:280px;background:#000;border-radius:4px}
+.tooltip{position:absolute;display:none;pointer-events:none;background:#000;border:1px solid var(--border);
   border-radius:5px;padding:6px 9px;font-size:11.5px;color:var(--ink);white-space:nowrap;z-index:5}
 /* scrollable table wrappers - fixed-height lists instead of endless stacking */
 .table-scroll{max-height:420px;overflow-y:auto;overscroll-behavior:contain;
@@ -352,7 +378,8 @@ h1{font-size:26px;letter-spacing:4px;color:var(--ink);margin:0;font-weight:800;
 .legend-row{display:flex;gap:18px;flex-wrap:wrap;margin-top:10px;font-size:12px;color:var(--ink-2)}
 .chip{display:inline-flex;align-items:center;gap:6px}
 .swatch{width:14px;height:3px;border-radius:2px;display:inline-block}
-.swatch.dash{background:repeating-linear-gradient(90deg,var(--series-floor) 0 5px,transparent 5px 8px)}
+.palette{width:110px;height:8px;border-radius:2px;display:inline-block;
+  background:linear-gradient(90deg,#000,#00f,#800080,#ffa500,#ff0,#fff);border:1px solid var(--border)}
 
 .quadrants{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:10px;margin-top:6px}
 .quad{display:flex;flex-direction:column;gap:6px;min-height:135px;padding:10px 14px;transition:box-shadow .6s}
@@ -461,13 +488,24 @@ footer a{color:var(--series-level)}
 <div class="meta" id="meta"><span class="dot bad"></span>connecting…</div>
 
 <div class="panel">
+  <div id="waterfall-wrap">
+    <div class="chart-title">WATERFALL · last 5 min · newest on top · UTC</div>
+    <canvas id="waterfall"></canvas>
+    <div id="waterfall-tip" class="tooltip"></div>
+  </div>
   <div id="chart-wrap">
+    <div class="chart-title">POWER · last 12 min · dB · UTC</div>
     <div id="chart"></div>
-    <div id="tooltip"></div>
+    <div id="chart-diff"></div>
+    <div id="tooltip" class="tooltip"></div>
   </div>
   <div class="legend-row">
-    <span class="chip"><span class="swatch" style="background:var(--series-level)"></span>signal level (dB)</span>
-    <span class="chip"><span class="swatch dash"></span>noise floor (dB)</span>
+    <span class="chip"><span class="palette"></span>noise → +40 dB</span>
+    <span class="chip"><span class="swatch" style="background:var(--trace-s)"></span>S signal</span>
+    <span class="chip"><span class="swatch" style="background:var(--trace-n)"></span>N noise floor</span>
+    <span class="chip"><span class="swatch" style="background:var(--trace-diff)"></span>S−N</span>
+    <span class="chip"><span class="swatch" style="background:var(--trace-up)"></span>ping starts (+__THRESHOLD_DB__ dB)</span>
+    <span class="chip"><span class="swatch" style="background:var(--trace-down)"></span>ping ends (+__END_MARGIN_DB__ dB)</span>
   </div>
 </div>
 
@@ -551,8 +589,12 @@ footer a{color:var(--series-level)}
 <div class="panel explainer">
   <p><b>What this is:</b> a passive receiver listening for the <b>GRAVES
   military radar</b> (near Dijon, France) reflecting off meteor trails 80–110 km
-  up — no transmitter, only listening. Blue = signal level, dashed aqua =
-  noise floor; a brief spike above the floor is an echo off a meteor.</p>
+  up — no transmitter, only listening.</p>
+  <p><b>Waterfall:</b> each line is one moment, newest on top; left to right is
+  Doppler shift, colour is strength. A meteor is a short bright mark, often with
+  a slanted streak where the head was still slowing. An aircraft is a long line
+  that drifts sideways. <b>Power:</b> red is the signal, cyan the noise floor,
+  orange the difference; a ping is logged when orange crosses yellow.</p>
   <p><b>Recent Events:</b> <span class="badge PING">PING</span> = a real
   meteor (under 8s). <span class="badge LONG">LONG</span> = sporadic-E,
   aircraft, or interference — not a meteor. <span class="badge RF-IMPULSE">RF-IMPULSE</span> = a
@@ -617,7 +659,8 @@ const TBODY = document.querySelector('#events tbody');
 const ISS_TBODY = document.querySelector('#iss-passes tbody');
 const STARDATE = document.getElementById('stardate');
 const SOUND_BTN = document.getElementById('sound-btn');
-let plot = null;
+let plot = null, plotDiff = null;
+const UP_DB = __THRESHOLD_DB__, DOWN_DB = __END_MARGIN_DB__;
 
 const MONTHS = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
 function fmtUTC(ms) {
@@ -759,34 +802,51 @@ function flashContact() {
   }
 }
 
-const opts = {
-  width: Math.min(window.innerWidth - 72, 1160),
-  height: 230,
-  scales: { x: { time: true }, y: { auto: true } },
-  series: [
-    {},
-    { label: 'level dB', stroke: '#3987e5', width: 1.4 },
-    { label: 'floor dB', stroke: '#199e70', width: 1, dash: [4, 4] }
-  ],
-  axes: [
-    { stroke: '#898781', grid: { stroke: '#2c2c2a' } },
-    { stroke: '#898781', grid: { stroke: '#2c2c2a' } }
-  ],
-  cursor: { points: { size: 6, fill: '#ffffff' } },
-  legend: { show: false },
-  hooks: {
-    setCursor: [(u) => {
-      const idx = u.cursor.idx;
-      if (idx == null || u.data[1][idx] == null) { TOOLTIP.style.display = 'none'; return; }
-      const t = u.data[0][idx], level = u.data[1][idx], floor = u.data[2][idx];
-      TOOLTIP.style.display = 'block';
-      TOOLTIP.style.left = Math.min(u.cursor.left + 14, opts.width - 170) + 'px';
-      TOOLTIP.style.top = (u.cursor.top + 10) + 'px';
-      TOOLTIP.innerHTML = `${fmtUTC(t * 1000)}<br>level ${level.toFixed(1)} dB · floor ${floor.toFixed(1)} dB · ` +
-        `&Delta; ${(level - floor).toFixed(1)} dB`;
-    }]
-  }
-};
+// Both strips share one tooltip and one set of axis options.
+function stripOpts(height, series) {
+  return {
+    width: Math.min(window.innerWidth - 72, 1160),
+    height,
+    tzDate: Echoes.utc,
+    scales: { x: { time: true }, y: { auto: true } },
+    series: [{}, ...series],
+    axes: [{ values: Echoes.clock }, {}].map(a => ({ ...a, stroke: '#c3c2b7',
+      grid: { stroke: Echoes.COLORS.grid, width: 1 } })),
+    cursor: { points: { size: 6, fill: '#ffffff' } },
+    legend: { show: false },
+    hooks: {
+      setCursor: [(u) => {
+        const idx = u.cursor.idx;
+        if (idx == null || plot.data[1][idx] == null) { TOOLTIP.style.display = 'none'; return; }
+        const t = plot.data[0][idx], level = plot.data[1][idx], floor = plot.data[2][idx];
+        TOOLTIP.style.display = 'block';
+        TOOLTIP.style.left = Math.min(u.cursor.left + 14, u.width - 170) + 'px';
+        TOOLTIP.style.top = (u.root.offsetTop + u.cursor.top + 10) + 'px';
+        TOOLTIP.innerHTML = `${fmtUTC(t * 1000)}<br>S ${level.toFixed(1)} dB · N ${floor.toFixed(1)} dB · ` +
+          `S−N ${(level - floor).toFixed(1)} dB`;
+      }]
+    }
+  };
+}
+const opts = stripOpts(170, [
+  { label: 'S', stroke: Echoes.COLORS.S, width: 1.4 },
+  { label: 'N', stroke: Echoes.COLORS.N, width: 1.4 }
+]);
+const optsDiff = stripOpts(130, [
+  { label: 'S-N', stroke: Echoes.COLORS.diff, width: 1.4 },
+  { label: 'ping starts', stroke: Echoes.COLORS.up, width: 1.5, points: { show: false } },
+  { label: 'ping ends', stroke: Echoes.COLORS.down, width: 1.5, points: { show: false } }
+]);
+
+const waterfall = new Echoes.LiveWaterfall(document.getElementById('waterfall'),
+  document.getElementById('waterfall-tip'), 300000);
+async function loadWaterfall() {
+  try {
+    // no spectra at all (detector run with spectrum = false): hide the panel
+    const on = await waterfall.update();
+    document.getElementById('waterfall-wrap').style.display = on || waterfall.meta ? '' : 'none';
+  } catch (e) { /* transient network hiccup - keep the last picture */ }
+}
 
 async function loadLive() {
   const r = await fetch('/api/live');
@@ -798,10 +858,14 @@ async function loadLive() {
   const times = d.samples.map(s => s[0] / 1000);
   const dbs = d.samples.map(s => s[1]);
   const floors = d.samples.map(s => s[2]);
+  const diff = [times, dbs.map((v, i) => v - floors[i]),
+    times.map(() => UP_DB), times.map(() => DOWN_DB)];
   if (!plot) {
     plot = new uPlot(opts, [times, dbs, floors], CHART_EL);
+    plotDiff = new uPlot(optsDiff, diff, document.getElementById('chart-diff'));
   } else {
     plot.setData([times, dbs, floors]);
+    plotDiff.setData(diff);
   }
   const l = d.latest;
   const age = (Date.now() - l.t_ms) / 1000;
@@ -859,53 +923,14 @@ async function loadEvents() {
       const cell = row2.insertCell();
       cell.colSpan = 6;
       const st = data.stats || {};
-      const W2 = 640, H2 = 140;
-      let lo = Math.min(...data.db, ...data.floor), hi = Math.max(...data.db, ...data.floor);
-      if (hi - lo < 4) { hi = lo + 4; }
-      const t0 = data.t_ms[0], t1 = data.t_ms[data.t_ms.length - 1] || t0 + 1;
-      const X = t => 8 + (t - t0) / (t1 - t0) * (W2 - 16);
-      const Y = d => 8 + (hi - d) / (hi - lo) * (H2 - 16);
-      // Catmull-Rom -> cubic Bezier so sparklines follow the echo curve
-      const smooth = pts => {
-        if (pts.length < 3) return pts.map((p, i) => (i ? 'L' : 'M') + p[0].toFixed(1) + ' ' + p[1].toFixed(1)).join(' ');
-        let d = 'M' + pts[0][0].toFixed(1) + ' ' + pts[0][1].toFixed(1);
-        for (let i = 0; i < pts.length - 1; i++) {
-          const p0 = pts[i - 1] || pts[i], p1 = pts[i], p2 = pts[i + 1], p3 = pts[i + 2] || p2;
-          const c1x = p1[0] + (p2[0] - p0[0]) / 6, c1y = p1[1] + (p2[1] - p0[1]) / 6;
-          const c2x = p2[0] - (p3[0] - p1[0]) / 6, c2y = p2[1] - (p3[1] - p1[1]) / 6;
-          d += 'C' + c1x.toFixed(1) + ' ' + c1y.toFixed(1) + ' ' + c2x.toFixed(1) + ' ' + c2y.toFixed(1) + ' ' + p2[0].toFixed(1) + ' ' + p2[1].toFixed(1);
-        }
-        return d;
-      };
-      // display-only moving average (peak-preserving); window scales with
-      // the sample interval so 100 Hz curves smooth like 20 Hz ones
-      const smoothData = (arr, dt) => {
-        const w = Math.max(3, Math.round(5 * 50 / (dt || 50)));
-        if (arr.length < w + 1) return arr;
-        const out = arr.slice(), win = Math.floor(w / 2);
-        for (let i = 0; i < arr.length; i++) {
-          let s = 0, c = 0;
-          for (let j = Math.max(0, i - win); j <= Math.min(arr.length - 1, i + win); j++) { s += arr[j]; c++; }
-          out[i] = s / c;
-        }
-        const pk = Math.max(...arr), idx = arr.indexOf(pk);
-        out[idx] = Math.max(out[idx], pk);
-        return out;
-      };
-      const dts = data.t_ms.slice(1).map((t, i) => t - data.t_ms[i]).sort((a, b) => a - b);
-      const dt = dts.length ? dts[Math.floor(dts.length / 2)] : 50;
-      const fp = smooth(data.floor.map((d, i) => [X(data.t_ms[i]), Y(d)]));
-      const sp = smooth(smoothData(data.db, dt).map((d, i) => [X(data.t_ms[i]), Y(d)]));
-      cell.innerHTML = '<svg width="100%" viewBox="0 0 ' + W2 + ' ' + H2 + '" style="background:#0e0e0e;border-radius:4px">' +
-        '<rect width="' + W2 + '" height="' + H2 + '" fill="#0e0e0e"/>' +
-        '<path d="' + fp + '" stroke="#999" stroke-width="1" fill="none" stroke-dasharray="4 4" opacity="0.7"/>' +
-        '<path d="' + sp + '" stroke="#3987e5" stroke-width="1.6" fill="none"/></svg>' +
+      cell.innerHTML = '<canvas class="event-canvas"></canvas>' +
         '<div class="num" style="margin-top:4px">rise ' + (st.rise_ms != null ? st.rise_ms + ' ms' : '—') +
         ' · peak +' + (st.peak_over_floor != null ? st.peak_over_floor : '—') + ' dB' +
         (st.decay_s != null ? ' · decay τ=' + st.decay_s + ' s' : '') +
         (st.oscillations ? ' · osc ' + st.oscillations : '') +
         ' · <b>' + (st.size_class || '—') + '</b>' +
         (st.shape_confidence ? ' · <span style="color:' + (st.meteor_pct >= 60 ? '#7ddb7d' : (st.meteor_pct >= 40 ? '#e8c35a' : '#e87a5a')) + '">' + st.shape_confidence + ' (' + st.meteor_pct + '%)</span>' : '') + '</div>';
+      Echoes.drawEvent(cell.firstChild, data);
       b.textContent = '⤓';
     };
   });
@@ -940,9 +965,11 @@ let resizeTimer = null;
 window.addEventListener('resize', () => {
   clearTimeout(resizeTimer);
   resizeTimer = setTimeout(() => {
+    waterfall.draw();
     if (!plot) return;
-    opts.width = Math.min(window.innerWidth - 72, 1160);
-    plot.setSize({ width: opts.width, height: opts.height });
+    const width = Math.min(window.innerWidth - 72, 1160);
+    plot.setSize({ width, height: opts.height });
+    plotDiff.setSize({ width, height: optsDiff.height });
   }, 150);
 });
 
@@ -1035,6 +1062,7 @@ function visLoop(fn, ms) {
     if (!document.hidden) fn();
   });
 }
+visLoop(loadWaterfall, 2000);
 visLoop(loadLive, 2000);
 visLoop(loadEvents, 5000);
 visLoop(updateStardate, 1000);
@@ -1053,14 +1081,15 @@ PING_CURVES_PAGE = """<!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Ping Curves — Starfall Sentinel</title>
+<script src="/static/echoes.js"></script>
 <style>
  body{background:#0d0d0d;color:#c3c2b7;font-family:system-ui,sans-serif;margin:0;padding:18px}
  h1{font-size:20px;letter-spacing:3px;color:#fff;margin:0 0 4px}
  .sub{color:#898781;font-size:12px;margin-bottom:12px}
  a{color:#3987e5}
- .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(340px,1fr));gap:12px}
+ .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(440px,100%),1fr));gap:12px}
  .card{background:#1a1a19;border:1px solid rgba(255,255,255,.1);border-radius:8px;padding:10px}
- .card svg{width:100%;height:120px;display:block;background:#0e0e0e;border-radius:4px}
+ .card canvas{width:100%;height:240px;display:block;background:#000;border-radius:4px}
  .head{font-size:12px;color:#898781;margin-bottom:6px;font-family:ui-monospace,Menlo,monospace}
  .stats{font-size:11.5px;color:#c3c2b7;margin-top:6px;line-height:1.5}
  .class-tag{display:inline-block;background:#1e2a3a;color:#7ab8ff;border-radius:3px;padding:1px 6px;font-size:10.5px;margin-left:6px}
@@ -1069,11 +1098,10 @@ PING_CURVES_PAGE = """<!doctype html>
 </head>
 <body>
 <h1>PING CURVES</h1>
-<div class="sub">Echo profiles (dB vs time) for recent detections. Sharp rise + short exponential decay = underdense (small/faint); long or irregular with fading = overdense (large/bright). <a href="/">← back to the dashboard</a></div>
+<div class="sub">Waterfall and power profile of recent detections, newest moment on top, time counted from the trigger. Sharp rise + short exponential decay = underdense (small/faint); long or irregular with fading = overdense (large/bright). <a href="/">← back to the dashboard</a></div>
 <div class="sub"><label>Month: <select id="month"><option value="">live (6 months)</option></select></label></div>
 <div class="grid" id="grid"><div class="empty">no ping curves yet — they appear after the first detections</div></div>
 <script>
-const W=600,H=120;
 let curMonth='';
 async function load(){
   const url='/api/curves'+(curMonth?'?archive='+curMonth:'');
@@ -1084,7 +1112,7 @@ async function load(){
     const st=c.stats||{};
     const cls=c.kind||'';
     return '<div class="card"><div class="head">'+(c.utc||'—')+' · '+cls+' · '+(c.duration_ms||'—')+' ms · +'+(c.peak_db_over_floor||'—')+' dB</div>'+
-      '<svg id="svg-'+c.file.replace(/[^a-z0-9]/gi,'')+'"></svg>'+
+      '<canvas id="cv-'+c.file.replace(/[^a-z0-9]/gi,'')+'"></canvas>'+
       '<div class="stats">rise '+(st.rise_ms!=null?st.rise_ms+' ms':'—')+' · peak +'+(st.peak_over_floor!=null?st.peak_over_floor:'—')+' dB · half-width '+(st.duration_ms!=null?st.duration_ms:'—')+' ms'+
       (st.decay_s!=null?' · decay τ='+st.decay_s+' s':'')+(st.oscillations?' · osc '+st.oscillations:'')+
       '<span class="class-tag">'+(st.size_class||'—')+'</span>'+
@@ -1095,53 +1123,12 @@ async function load(){
 }
 async function draw(c){
   const f=c.file.replace(/[^a-z0-9]/gi,'');
-  const svg=document.getElementById('svg-'+f);
-  if(!svg) return;
-  // Catmull-Rom -> cubic Bezier: curves look like real echo traces instead
-  // of angular low-rate staircases. Stats stay on the raw samples.
-  function smoothPath(pts){
-    if(pts.length<3){return pts.map((p,i)=>(i?'L':'M')+p[0].toFixed(1)+' '+p[1].toFixed(1)).join(' ');}
-    let d='M'+pts[0][0].toFixed(1)+' '+pts[0][1].toFixed(1);
-    for(let i=0;i<pts.length-1;i++){
-      const p0=pts[i-1]||pts[i],p1=pts[i],p2=pts[i+1],p3=pts[i+2]||p2;
-      const c1x=p1[0]+(p2[0]-p0[0])/6,c1y=p1[1]+(p2[1]-p0[1])/6;
-      const c2x=p2[0]-(p3[0]-p1[0])/6,c2y=p2[1]-(p3[1]-p1[1])/6;
-      d+='C'+c1x.toFixed(1)+' '+c1y.toFixed(1)+' '+c2x.toFixed(1)+' '+c2y.toFixed(1)+' '+p2[0].toFixed(1)+' '+p2[1].toFixed(1);
-    }
-    return d;
-  }
-  // display-only moving average (peak-preserving) so the echo envelope
-  // reads smoothly; window scales with the sample interval (dt ms) so a
-  // 100 Hz curve gets the same ~250 ms smoothing as a 20 Hz one. Stats
-  // are still computed on the raw samples.
-  function smoothData(arr, dt){
-    const w=Math.max(3, Math.round(5*50/(dt||50)));
-    if(arr.length<w+1) return arr;
-    const out=arr.slice(), win=Math.floor(w/2);
-    for(let i=0;i<arr.length;i++){
-      let s=0,c=0;
-      for(let j=Math.max(0,i-win);j<=Math.min(arr.length-1,i+win);j++){s+=arr[j];c++;}
-      out[i]=s/c;
-    }
-    const pk=Math.max(...arr), idx=arr.indexOf(pk);
-    out[idx]=Math.max(out[idx],pk);
-    return out;
-  }
+  const canvas=document.getElementById('cv-'+f);
+  if(!canvas) return;
   const url='/api/curve?file='+encodeURIComponent(c.file)+(c.archive?'&archive='+c.archive:'');
   const data=await (await fetch(url)).json();
   if(!data||!data.db||data.db.length<2) return;
-  let lo=Math.min(...data.db,...data.floor), hi=Math.max(...data.db,...data.floor);
-  if(hi-lo<4){hi=lo+4;}
-  const t0=data.t_ms[0], t1=data.t_ms[data.t_ms.length-1]||t0+1;
-  const X=t=>8+(t-t0)/(t1-t0)*(W-16), Y=d=>8+(hi-d)/(hi-lo)*(H-16);
-  const dts=data.t_ms.slice(1).map((t,i)=>t-data.t_ms[i]).sort((a,b)=>a-b);
-  const dt=dts.length?dts[Math.floor(dts.length/2)]:50;
-  const floorPath=smoothPath(data.floor.map((d,i)=>[X(data.t_ms[i]),Y(d)]));
-  const sigPath=smoothPath(smoothData(data.db,dt).map((d,i)=>[X(data.t_ms[i]),Y(d)]));
-  svg.setAttribute('viewBox','0 0 '+W+' '+H);
-  svg.innerHTML='<rect width="'+W+'" height="'+H+'" fill="#0e0e0e"/>'+
-    '<path d="'+floorPath+'" stroke="#999" stroke-width="1" fill="none" stroke-dasharray="4 4" opacity="0.7"/>'+
-    '<path d="'+sigPath+'" stroke="#3987e5" stroke-width="1.6" fill="none"/>';
+  Echoes.drawEvent(canvas,data);
 }
 setInterval(load,60000);load();
 (async function initMonths(){
@@ -1169,6 +1156,7 @@ SPORADIC_PAGE = """<!doctype html>
 <title>Propagation Log — Starfall Sentinel</title>
 <link rel="stylesheet" href="/static/uPlot.min.css">
 <script src="/static/uPlot.iife.min.js"></script>
+<script src="/static/echoes.js"></script>
 <style>
  body{background:#0d0d0d;color:#c3c2b7;font-family:system-ui,sans-serif;margin:0;padding:18px}
  h1{font-size:20px;letter-spacing:3px;color:#fff;margin:0 0 4px}
@@ -1193,9 +1181,9 @@ function fmt(ms){const d=new Date(ms);return String(d.getUTCDate()).padStart(2,'
 let plot=null;
 async function loadRate(){
   const d=await (await fetch('/api/rate')).json();
-  const times=d.series.map(s=>s[0]/1000);
+  const times=d.series.map(s=>s.t_ms/1000);
   const counts=d.series.map(s=>s.count);
-  if(!plot){plot=new uPlot({width:Math.min(window.innerWidth-60,1160),height:220,scales:{x:{time:true},y:{auto:true}},series:[{}, {label:'echoes/hour',stroke:'#3987e5',width:2,fill:'rgba(57,135,229,.15)'}],axes:[{stroke:'#898781',grid:{stroke:'#2c2c2a'}},{stroke:'#898781',grid:{stroke:'#2c2c2a'}}]},[times,counts],document.getElementById('chart'));}
+  if(!plot){plot=new uPlot({tzDate:Echoes.utc,width:Math.min(window.innerWidth-60,1160),height:220,scales:{x:{time:true,range:()=>[Date.now()/1000-48*3600,Date.now()/1000]},y:{range:(u,lo,hi)=>[0,Math.max(4,hi*1.1)]}},series:[{}, {label:'echoes/hour',stroke:Echoes.COLORS.diff,fill:Echoes.COLORS.diff,width:0,paths:uPlot.paths.bars({size:[0.8,40],align:1}),points:{show:false}}],axes:[{values:Echoes.clock,stroke:'#898781',grid:{stroke:'#2c2c2a'}},{stroke:'#898781',grid:{stroke:'#2c2c2a'}}]},[times,counts],document.getElementById('chart'));}
   else{plot.setData([times,counts]);}
 }
 async function loadEvents(){
@@ -1219,6 +1207,8 @@ def render_page():
     at startup (after apply_station_config), not per-request - the station's
     location and target don't change while the process is running."""
     page = PAGE
+    page = page.replace("__THRESHOLD_DB__", f"{THRESHOLDS['threshold_db']:g}")
+    page = page.replace("__END_MARGIN_DB__", f"{THRESHOLDS['end_margin_db']:g}")
     page = page.replace("__REGION__", STATION["region"])
     page = page.replace("__TARGET_NAME__", STATION["target_name"])
     page = page.replace("__BEARING_DEG__", str(int(BEARING_DEG)))
@@ -1227,7 +1217,7 @@ def render_page():
     return page.encode()
 
 
-def tail_lines(path, n):
+def tail_lines(path, n, max_bytes=TAIL_CHUNK):
     """Return the last n complete lines of a file (efficient, no full read)."""
     try:
         with open(path, "rb") as f:
@@ -1235,7 +1225,7 @@ def tail_lines(path, n):
             size = f.tell()
             if size == 0:
                 return []
-            chunk = min(size, TAIL_CHUNK)
+            chunk = min(size, max_bytes)
             f.seek(size - chunk)
             data = f.read().decode(errors="replace")
     except FileNotFoundError:
@@ -1261,6 +1251,26 @@ def live_payload(data_dir):
         "latest": ({"t_ms": latest[0], "db": latest[1], "floor": latest[2]}
                    if latest else None),
     }
+
+
+def spectrum_payload(data_dir, since=0):
+    """Live waterfall rows newer than `since`, with the scale to read them.
+    meta is null when the detector is not producing spectra."""
+    try:
+        with open(os.path.join(data_dir, "live_spectrum.json")) as f:
+            meta = json.load(f)
+    except (OSError, ValueError):
+        return {"meta": None, "rows": []}
+    b64_len = 4 * ((meta["bins"] + 2) // 3)
+    rows = []
+    for ln in tail_lines(os.path.join(data_dir, "live_spectrum.csv"),
+                         spectrum.LIVE_ROWS_KEEP,
+                         max_bytes=spectrum.LIVE_ROWS_KEEP * (b64_len + 16)):
+        t, _, row = ln.partition(",")
+        # the length check drops a line caught mid-write
+        if t.isdigit() and int(t) > since and len(row) == b64_len:
+            rows.append([int(t), row])
+    return {"meta": meta, "rows": rows}
 
 
 def pings_payload(data_dir, days=None):
@@ -1611,6 +1621,9 @@ def curve_data_payload(data_dir, fname, archive=None):
         resolved_archive = month
     return {"file": fname, "archive": resolved_archive,
             "t_ms": ts, "db": dbs, "floor": floors,
+            "threshold_db": THRESHOLDS["threshold_db"],
+            "spectrum": spectrum.load_event(
+                os.path.join(data_dir, "ping_spectra"), fname),
             "stats": _curve_stats(ts, dbs, floors)}
 
 
@@ -1711,6 +1724,11 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, RENDERED_PAGE, "text/html; charset=utf-8")
         elif route == "/api/live":
             self._send_json(live_payload(self.server.data_dir))
+        elif route == "/api/spectrum":
+            qs = parse_qs(urlparse(self.path).query)
+            since = qs.get("since", ["0"])[0]
+            self._send_json(spectrum_payload(
+                self.server.data_dir, int(since) if since.isdigit() else 0))
         elif route == "/api/pings":
             qs = parse_qs(urlparse(self.path).query)
             days = None
@@ -1771,6 +1789,9 @@ class Handler(BaseHTTPRequestHandler):
         elif route == "/static/uPlot.iife.min.js":
             self._send_file(os.path.join(STATIC, "uPlot.iife.min.js"),
                             "application/javascript")
+        elif route == "/static/echoes.js":
+            self._send_file(os.path.join(STATIC, "echoes.js"),
+                            "application/javascript; charset=utf-8")
         elif route == "/static/uPlot.min.css":
             self._send_file(os.path.join(STATIC, "uPlot.min.css"),
                             "text/css")
@@ -1785,7 +1806,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
-    global RENDERED_PAGE, DATA_DIR
+    global RENDERED_PAGE, DATA_DIR, THRESHOLDS
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--host", default="0.0.0.0")
@@ -1796,6 +1817,7 @@ def main():
     args = ap.parse_args()
 
     apply_station_config(load_station_config(args.config))
+    THRESHOLDS = load_thresholds(args.config)
     RENDERED_PAGE = render_page()
     DATA_DIR = args.data_dir
 

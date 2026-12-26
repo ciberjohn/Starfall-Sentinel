@@ -7,7 +7,8 @@ GRAVES radar at 143.050 MHz.
 
 Modes:
   --source rtl      (default) spawn rtl_fm and read its audio output
-  --source stdin    read raw 16-bit LE mono PCM from stdin (test/pipe mode)
+  --source stdin    read raw 16-bit LE mono PCM from stdin (test/pipe mode);
+                    with --stdin-format iq, interleaved I/Q as rtl_fm -M raw
   --calibrate       live level monitor once per second, no logging
 
 Examples:
@@ -22,6 +23,7 @@ import array
 import configparser
 import csv
 import datetime
+import fcntl
 import io
 import json
 import math
@@ -31,6 +33,8 @@ import sys
 import tarfile
 import time
 from collections import deque
+
+import spectrum
 
 DEFAULT_FREQ = "143.050M"
 DEFAULT_RATE = 48000
@@ -69,6 +73,20 @@ def build_parser():
                    help="low percentile of recent power used as noise floor (default 10)")
     p.add_argument("--window-ms", type=float, default=argparse.SUPPRESS, help="power window (ms)")
     p.add_argument("--source", choices=["rtl", "stdin"], default=argparse.SUPPRESS)
+    p.add_argument("--stdin-format", choices=["pcm", "iq"], default=argparse.SUPPRESS,
+                   help="stdin samples: pcm = AM audio (no waterfall), "
+                        "iq = interleaved I/Q (default pcm)")
+    p.add_argument("--no-spectrum", dest="spectrum", action="store_false",
+                   default=argparse.SUPPRESS,
+                   help="no waterfall: run rtl_fm in AM mode, less CPU")
+    p.add_argument("--spectrum-span-hz", type=float, default=argparse.SUPPRESS,
+                   help="waterfall covers +/- this many Hz (default 3000)")
+    p.add_argument("--spectrum-live-hz", type=float, default=argparse.SUPPRESS,
+                   help="live waterfall rows per second (default 2)")
+    p.add_argument("--spectrum-dir", default=argparse.SUPPRESS,
+                   help="per-event spectra dir (default ping_spectra beside curve_dir)")
+    p.add_argument("--spectrum-retention-days", type=int, default=argparse.SUPPRESS,
+                   help="delete per-event spectra after this long (default 90, 0 = keep)")
     p.add_argument("--log", default=argparse.SUPPRESS, help="CSV log path")
     p.add_argument("--live-out", default=argparse.SUPPRESS,
                    help="append 1 Hz live samples CSV: epoch_ms,db,floor")
@@ -130,6 +148,12 @@ def load_config(argv):
         "curve_archive_days": 730.0,
         "curve_archive_dir": None,
         "archive_only": False,
+        "stdin_format": "pcm",
+        "spectrum": True,
+        "spectrum_span_hz": 3000.0,
+        "spectrum_live_hz": 2.0,
+        "spectrum_dir": None,
+        "spectrum_retention_days": 90,
         "name": "my-station-1",
         "calibrate": False,
     }
@@ -156,7 +180,8 @@ def load_config(argv):
     for k in ("threshold_db", "min_ms", "max_ms", "noise_history_s",
               "window_ms", "floor_percentile", "live_max_hours",
               "curve_pre_s", "curve_post_s",
-              "end_margin_db", "impulse_db"):
+              "end_margin_db", "impulse_db",
+              "spectrum_span_hz", "spectrum_live_hz"):
         cfg[k] = float(cfg[k])
     for k in ("hangover_windows", "curve_hz", "curve_retention_days",
               "curve_archive_days"):
@@ -166,6 +191,8 @@ def load_config(argv):
             cfg[k] = 10 if k == "hangover_windows" else (100 if k == "curve_hz" else 182)
         if k == "curve_hz":
             cfg[k] = max(0, min(1000, cfg[k]))  # 0 = detection rate; cap sanity
+    cfg["spectrum_retention_days"] = int(cfg["spectrum_retention_days"])
+    cfg["spectrum"] = str(cfg["spectrum"]).lower() in ("1", "true", "yes")
     cfg["webhook_long"] = str(cfg["webhook_long"]).lower() in ("1", "true", "yes")
     cfg["calibrate"] = str(cfg["calibrate"]).lower() in ("1", "true", "yes")
     cfg["test_webhook"] = str(cfg["test_webhook"]).lower() in ("1", "true", "yes")
@@ -178,6 +205,9 @@ def load_config(argv):
             os.path.dirname(os.path.abspath(cfg["log"])), "ping_curves")
     if cfg["curve_archive_dir"] is None and cfg["curve_dir"]:
         cfg["curve_archive_dir"] = cfg["curve_dir"] + "_archive"
+    if cfg["spectrum_dir"] is None and cfg["curve_dir"]:
+        cfg["spectrum_dir"] = os.path.join(
+            os.path.dirname(os.path.abspath(cfg["curve_dir"])), "ping_spectra")
     return cfg
 
 
@@ -227,14 +257,29 @@ def percentile_sorted(sorted_vals, pct):
     return sorted_vals[k]
 
 
+def reads_iq(cfg):
+    """True if the input stream is I/Q pairs rather than AM audio."""
+    if cfg["source"] == "stdin":
+        return cfg["stdin_format"] == "iq"
+    return cfg["spectrum"] and not cfg["calibrate"]
+
+
 def spawn_rtl_fm(cfg):
+    mode = "raw" if reads_iq(cfg) else "am"
     cmd = ["rtl_fm", "-f", cfg["frequency"], "-s", str(cfg["sample_rate"]),
-           "-M", "am", "-g", str(cfg["gain"]), "-p", str(cfg["ppm"])]
+           "-M", mode, "-g", str(cfg["gain"]), "-p", str(cfg["ppm"])]
     try:
-        return subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     except FileNotFoundError:
         print("ERROR: rtl_fm not found. Install with: sudo apt install rtl-sdr", file=sys.stderr)
         sys.exit(1)
+    # I/Q doubles the data rate, so the default 64 KB pipe holds only 0.3 s;
+    # 1 MB (~5 s) rides out a slow chart render or webhook post
+    try:
+        fcntl.fcntl(proc.stdout, 1031, 1 << 20)  # F_SETPIPE_SZ
+    except OSError:
+        pass
+    return proc
 
 
 def post_webhook(url, text, image_path=None):
@@ -386,6 +431,17 @@ def run(cfg):
     else:
         stream = sys.stdin.buffer
 
+    iq = reads_iq(cfg)
+    frame = 2 * W if iq else W  # int16 values per detection window
+    iq_scale = spectrum.am_scale(cfg["sample_rate"])
+    analyser = None
+    live_spec = None
+    if iq and cfg["spectrum"] and not cfg["calibrate"]:
+        analyser = spectrum.SpectrumAnalyser(
+            cfg["sample_rate"], W, cfg["spectrum_span_hz"], iq_scale)
+        print(f"[graves-detector] waterfall +/-{analyser.half * analyser.df:.0f} Hz, "
+              f"{analyser.df:.1f} Hz/bin", flush=True)
+
     floor_hist = deque(maxlen=hist_windows)
     # per-ping waveform capture: ring buffer of (sub_idx, db, floor) at the
     # curve rate (curve_hz, default 100 Hz) - decoupled from the detection
@@ -395,6 +451,8 @@ def run(cfg):
     curve_keep = int((cfg["curve_pre_s"] + cfg["curve_post_s"] + 30.0)
                      * 1000.0 / max(1.0, cfg["window_ms"])) * nsub + 10
     curve_buf = deque(maxlen=max(50, curve_keep))
+    # matching ring of (window_idx, spectrum row) over the same stretch
+    spec_buf = deque(maxlen=max(50, curve_keep // nsub))
     buf = []
 
     csv_f = None
@@ -429,6 +487,17 @@ def run(cfg):
         if new_file:
             live_w.writerow(["epoch_ms", "db", "floor"])
         live_f.flush()
+        if analyser is not None:
+            per_row = max(1, int(round(1000.0 / cfg["window_ms"]
+                                       / max(0.1, cfg["spectrum_live_hz"]))))
+            live_spec = spectrum.LiveSpectrumWriter(
+                os.path.dirname(live_path), analyser.meta(), per_row)
+        else:  # tells the dashboard there is no waterfall to show
+            try:
+                os.remove(os.path.join(os.path.dirname(live_path),
+                                       "live_spectrum.json"))
+            except FileNotFoundError:
+                pass
         next_live = time.time() + 1.0
         next_trim = time.time() + TRIM_INTERVAL_S
         print(f"[graves-detector] live samples to {live_path} "
@@ -488,6 +557,15 @@ def run(cfg):
                     for (i, d, fl) in rows:
                         cw.writerow([int(i * cfg["window_ms"] / nsub),
                                      f"{d:.2f}", f"{fl:.2f}"])
+                spec_rows = [(int(i * cfg["window_ms"]), r) for (i, r) in spec_buf
+                             if start_idx - pre <= i <= last_active_idx + post]
+                if spec_rows:
+                    try:
+                        spectrum.save_event(cfg["spectrum_dir"], curve_file,
+                                            analyser.meta(), spec_rows)
+                    except OSError as exc:  # a full disk must not stop detection
+                        print(f"WARN: spectrum save failed: {exc}",
+                              file=sys.stderr)
 
         # RF-impulse discrimination: a broadband pulse (lightning sferic,
         # spark, etc.) shows as a single-sample spike far above the floor
@@ -518,7 +596,8 @@ def run(cfg):
                     import curve_plot
                     png_path = curve_plot.plot_curve(
                         os.path.join(cfg["curve_dir"], curve_file),
-                        title=f"{cfg['name']} {kind} {row[0]}")
+                        spectrum_dir=cfg["spectrum_dir"],
+                        threshold_db=cfg["threshold_db"])
                 except Exception as exc:
                     print(f"WARN: curve render failed: {exc}", file=sys.stderr)
             post_webhook(cfg["webhook"], msg, png_path)
@@ -537,9 +616,17 @@ def run(cfg):
             except ValueError:
                 break  # truncated final chunk
             buf.extend(arr.tolist())
-            while len(buf) >= W:
-                win = buf[:W]
-                del buf[:W]
+            while len(buf) >= frame:
+                win = buf[:frame]
+                del buf[:frame]
+                if iq:
+                    i_s, q_s = win[0::2], win[1::2]
+                    if analyser is not None:
+                        spec_row = analyser.row(i_s, q_s)
+                        spec_buf.append((idx, spec_row))
+                        if live_spec is not None:
+                            live_spec.add(spec_row)
+                    win = spectrum.magnitude(i_s, q_s, iq_scale)
                 db = window_db(win)
                 if floor_hist:
                     # robust floor: low percentile, NOT the median - a strong
@@ -590,6 +677,8 @@ def run(cfg):
                         if n:
                             print(f"[graves-detector] archived {n} curve(s)",
                                   flush=True)
+                        spectrum.prune_events(cfg["spectrum_dir"],
+                                              cfg["spectrum_retention_days"])
                     except Exception as exc:  # never let housekeeping kill us
                         print(f"WARN: curve archive sweep failed: {exc}",
                               file=sys.stderr)
@@ -653,6 +742,8 @@ def run(cfg):
             csv_f.close()
         if live_f is not None:
             live_f.close()
+        if live_spec is not None:
+            live_spec.close()
 
 
 def main():
@@ -675,6 +766,9 @@ def main():
                            cfg["curve_archive_days"])
         print(f"[graves-detector] archived {n} curve(s) "
               f"-> {cfg['curve_archive_dir']}", flush=True)
+        n = spectrum.prune_events(cfg["spectrum_dir"],
+                                  cfg["spectrum_retention_days"])
+        print(f"[graves-detector] deleted {n} expired event spectra", flush=True)
         sys.exit(0)
     run(cfg)
 

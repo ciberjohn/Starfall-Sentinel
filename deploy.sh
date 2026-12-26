@@ -35,6 +35,7 @@ fi
 
 echo "==> Running hardware-free self-test"
 python3 "$REPO_DIR/simulate.py" --test
+python3 "$REPO_DIR/simulate.py" --test-iq
 
 echo "==> Installing systemd user services"
 mkdir -p "$SYSTEMD_USER_DIR"

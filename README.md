@@ -201,7 +201,7 @@ python3 detector.py
 ```
 
 Logs every event to `data/pings.csv` and writes 1 Hz level samples to
-`data/live.csv`. Run it in its own terminal, or make it auto-start (Step 9).
+`data/live.csv`, plus the waterfall data. Run it in its own terminal, or make it auto-start (Step 9).
 
 ### Step 8 — Real-time dashboard ("Starfall Sentinel")
 
@@ -210,7 +210,8 @@ python3 dashboard.py --port 8090 --data-dir data
 ```
 
 Open **http://localhost:8090** on the acquisition machine for the **Starfall
-Sentinel** dashboard — a live strip chart of signal level and noise floor, a
+Sentinel** dashboard — a live waterfall and power strips in the style of the Echoes
+meteor-scatter software, a
 plain-language explainer for anyone watching who doesn't know what GRAVES or
 forward-scatter is, and the recent-events table. From any other device on your
 Tailscale network, open **http://<host-tailscale-ip>:8090** (or the Pi's Tailscale
@@ -235,6 +236,13 @@ Celestrak is unreachable, refreshed every few hours and cached to disk — a
 stale-but-present TLE keeps working through a network outage).
 If there's no connection at all, those two panels just read "no data";
 everything else keeps working offline.
+
+**Reading the waterfall:** left to right is Doppler shift, newest line on top.
+Meteors are short bright marks near one frequency; aircraft are long lines that
+drift sideways. The marks should sit near 0 Hz. If they are off to one side your
+dongle's crystal is off: 1 ppm is 143 Hz here, so correct `ppm` in `config.ini`.
+If you see events logged but nothing on the waterfall, widen `spectrum_span_hz`.
+If the computer is too slow for it, set `spectrum = false`.
 
 If you edit `dashboard.py`, pick up the change on a running station with
 `systemctl --user restart graves-dashboard`.

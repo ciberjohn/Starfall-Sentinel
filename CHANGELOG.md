@@ -1,5 +1,30 @@
 # Changelog
 
+## Unreleased — Echoes-style charts
+
+The charts now follow the look of Echoes, the meteor-scatter SDR software.
+
+- **Live waterfall** on the dashboard: Doppler across, newest line on top,
+  last 5 minutes, in Echoes' black-blue-purple-orange-yellow-white palette.
+- **Power strips** below it: S (red) and N (cyan), then S−N (orange) with the
+  start and end thresholds. Axes are UTC, 24 h.
+- **Every event** (dashboard, `/ping-curves`, Discord PNG) shows its own
+  waterfall beside its power profile on one time axis. Events recorded before
+  this version have no spectrum and show the power profile alone.
+- **Receiver mode**: `rtl_fm` now runs as `-M raw` instead of `-M am`, because
+  AM discards the frequency information a waterfall needs. The detector
+  rebuilds the AM level with rtl_fm's own arithmetic, so thresholds, levels and
+  detections are unchanged (`simulate.py --test-iq` checks this).
+  `spectrum = false` restores the old mode.
+- New files: `data/live_spectrum.*` and `data/ping_spectra/` (~15 KB per event,
+  90 days). `backup.sh` picks them up with the rest of `data/`.
+
+Fixed along the way:
+
+- Discord alerts had lost their chart since v2.0.0: `curve_plot.py` still
+  imported the deleted `sstv_decoder.py`.
+- The hourly chart on `/sporadic-e` was always empty (it read the wrong field).
+
 ## v2.0.1 — 2026-10-21 — Dashboard script fix
 
 Removing the ISS loader left one stray closing brace in the dashboard's inline

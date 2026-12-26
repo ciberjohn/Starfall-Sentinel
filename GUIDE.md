@@ -181,8 +181,9 @@ Events → `data/pings.csv`; levels → `data/live.csv`. Every ping prints:
 python3 dashboard.py --port 8090 --data-dir data
 ```
 
-Open **http://localhost:8090** — the Starfall Sentinel dashboard: live strip
-chart (blue = level, aqua dashed = noise floor, hover for exact values), a
+Open **http://localhost:8090** — the Starfall Sentinel dashboard: live
+waterfall (Doppler across, newest on top) over the power strips (red = signal,
+cyan = noise floor, orange = difference; hover for exact values), a
 plain-language "how to read this" panel for viewers with no background, four
 live sensor quadrants (solar weather, meteor shower forecast, GRAVES bearing
 compass, next ISS pass with its listening frequencies), and the recent events
