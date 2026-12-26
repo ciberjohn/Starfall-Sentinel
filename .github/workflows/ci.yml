@@ -1,0 +1,61 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  python:
+    name: ${{ matrix.check.name }} (Python ${{ matrix.python }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        # the oldest version the README supports, and the current release
+        python: ["3.8", "3.x"]
+        check:
+          - { name: Detector, run: simulate.py --test }
+          - { name: Doppler, run: simulate.py --test-iq }
+          - { name: Chart PNG, run: tests/check_chart.py }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python3 ${{ matrix.check.run }}
+
+  dashboard:
+    name: Dashboard in Chromium
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.x"
+      - run: pip install playwright==1.66.1
+      - run: playwright install --with-deps --only-shell chromium
+      - run: python3 tests/check_dashboard.py
+
+  shell:
+    name: Shell scripts
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: bash -n
+        run: git ls-files -z '*.sh' | xargs -0 -n1 bash -n
+      - name: shellcheck (errors fail the job)
+        run: git ls-files -z '*.sh' | xargs -0 shellcheck --severity=error
+      - name: shellcheck (every finding, for information)
+        run: git ls-files -z '*.sh' | xargs -0 shellcheck || true
