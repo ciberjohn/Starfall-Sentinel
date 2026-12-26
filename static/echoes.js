@@ -5,7 +5,7 @@
 const Echoes = (() => {
   const COLORS = { S: '#ff0000', N: '#00ffff', diff: '#ff8c00',
     up: '#ffff00', down: '#00ff00',
-    grid: '#303030', frame: '#696969', text: '#c3c2b7' };
+    overlay: 'rgba(0,255,255,.35)', grid: '#303030', frame: '#696969', text: '#c3c2b7' };
   const PALETTE = [[0, 0, 0], [0, 0, 255], [128, 0, 128], [255, 165, 0],
     [255, 255, 0], [255, 255, 255]];
   const RANGE_DB = 40;   // colour scale: median (noise) = black, +40 dB = white
@@ -78,6 +78,13 @@ const Echoes = (() => {
     g.beginPath(); g.moveTo(x0, y0); g.lineTo(x1, y1); g.stroke();
   }
 
+  // Echoes' dashed cyan grid over the waterfall
+  function overlay(g, x0, y0, x1, y1) {
+    g.setLineDash([3, 4]);
+    line(g, x0, y0, x1, y1, COLORS.overlay);
+    g.setLineDash([]);
+  }
+
   // Spectra into box b, newest on top. tMs[i] is when rows[i] was taken;
   // a gap longer than maxGap ms (receiver stopped) stays black.
   function waterfall(g, b, meta, tMs, rows, t0, t1, maxGap) {
@@ -106,6 +113,7 @@ const Echoes = (() => {
     ticks(left, left + span, Math.max(2, b.w / 70)).forEach(f => {
       const x = b.x + (f - left) / span * b.w;
       line(g, x, b.y + b.h, x, b.y + b.h + 4, COLORS.frame);
+      overlay(g, x, b.y, x, b.y + b.h);
       if (x > b.x + 16 && x < b.x + b.w - 16) text(g, signed(f), x, b.y + b.h + 12, 'center');
     });
     text(g, 'Doppler [Hz]', b.x + b.w / 2, b.y + b.h + 27, 'center');
@@ -120,9 +128,9 @@ const Echoes = (() => {
     const m = /_(\d+)\.csv$/.exec(data.file || '');
     const zero = m ? Number(m[1]) : data.t_ms[0];
     const t0 = data.t_ms[0], t1 = Math.max(data.t_ms[data.t_ms.length - 1], t0 + 1);
-    const thr = data.threshold_db;
-    const lo = Math.min(...data.db, ...data.floor) - 1;
-    const hi = Math.max(Math.max(...data.db), Math.max(...data.floor) + thr) + 1;
+    const up = data.threshold_db, down = data.end_margin_db;
+    const diff = data.db.map((d, i) => d - data.floor[i]);
+    const lo = Math.min(0, ...diff) - 1, hi = Math.max(up, ...diff) + 1;
     const spec = data.spectrum, left = 50, top = 22, ph = h - top - 38;
     const secs = ticks((t0 - zero) / 1000, (t1 - zero) / 1000, Math.max(2, spec ? ph / 32 : w / 90));
     const yT = t => top + (t1 - t) / (t1 - t0) * ph;
@@ -136,6 +144,7 @@ const Echoes = (() => {
       secs.forEach(s => {
         const y = yT(zero + s * 1000);
         line(g, left - 4, y, left, y, COLORS.frame);
+        overlay(g, left, y, left + ww, y);
         line(g, p.x, y, p.x + p.w, y, COLORS.grid);
         text(g, signed(s) + 's', left - 6, y, 'right');
       });
@@ -143,7 +152,7 @@ const Echoes = (() => {
         line(g, xD(d), top, xD(d), top + ph, COLORS.grid);
         text(g, String(d), xD(d), top + ph + 12, 'center');
       });
-      text(g, 'dB', p.x + p.w / 2, top + ph + 27, 'center');
+      text(g, 'S−N [dB]', p.x + p.w / 2, top + ph + 27, 'center');
       at = (t, d) => [xD(d), yT(t)];
     } else {
       p = { x: left, w: w - left - 12 };
@@ -162,19 +171,19 @@ const Echoes = (() => {
       text(g, 'time from trigger (no spectrum saved for this event)', p.x + p.w / 2, top + ph + 27, 'center');
       at = (t, d) => [xT(t), yD(d)];
     }
-    const trace = (vals, color, width, dash) => {
-      g.strokeStyle = color; g.lineWidth = width; g.setLineDash(dash || []);
+    const trace = (vals, color) => {
+      g.strokeStyle = color; g.lineWidth = 1.5;
       g.beginPath();
       vals.forEach((d, i) => g.lineTo(...at(data.t_ms[i], d)));
-      g.stroke(); g.setLineDash([]);
+      g.stroke();
     };
-    trace(data.floor, COLORS.N, 1.5);
-    trace(data.floor.map(d => d + thr), COLORS.up, 1, [5, 4]);
-    trace(data.db, COLORS.S, 1.5);
+    trace(diff.map(() => down), COLORS.down);
+    trace(diff.map(() => up), COLORS.up);
+    trace(diff, COLORS.diff);
     g.strokeStyle = COLORS.frame; g.lineWidth = 1;
     g.strokeRect(p.x, top, p.w, ph);
     let x = p.x;
-    [['S', COLORS.S], ['N', COLORS.N], ['N+' + thr, COLORS.up]].forEach(([label, color]) => {
+    [['S−N', COLORS.diff], ['start +' + up, COLORS.up], ['end +' + down, COLORS.down]].forEach(([label, color]) => {
       g.fillStyle = color; g.fillRect(x, 9, 10, 2);
       text(g, label, x + 14, 10, 'left');
       x += 24 + g.measureText(label).width;
@@ -219,6 +228,7 @@ const Echoes = (() => {
       for (let t = Math.ceil(this.t0 / 60000) * 60000; t <= this.t1; t += 60000) {
         const y = b.y + (this.t1 - t) / this.spanMs * b.h;
         line(g, b.x - 4, y, b.x, y, COLORS.frame);
+        overlay(g, b.x, y, b.x + b.w, y);
         text(g, new Date(t).toISOString().slice(11, 16), b.x - 7, y, 'right');
       }
     }

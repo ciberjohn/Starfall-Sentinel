@@ -597,7 +597,8 @@ def run(cfg):
                     png_path = curve_plot.plot_curve(
                         os.path.join(cfg["curve_dir"], curve_file),
                         spectrum_dir=cfg["spectrum_dir"],
-                        threshold_db=cfg["threshold_db"])
+                        threshold_db=cfg["threshold_db"],
+                        end_margin_db=cfg["end_margin_db"])
                 except Exception as exc:
                     print(f"WARN: curve render failed: {exc}", file=sys.stderr)
             post_webhook(cfg["webhook"], msg, png_path)

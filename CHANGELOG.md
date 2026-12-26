@@ -9,7 +9,7 @@ The charts now follow the look of Echoes, the meteor-scatter SDR software.
 - **Power strips** below it: S (red) and N (cyan), then S−N (orange) with the
   start and end thresholds. Axes are UTC, 24 h.
 - **Every event** (dashboard, `/ping-curves`, Discord PNG) shows its own
-  waterfall beside its power profile on one time axis. Events recorded before
+  waterfall beside its S−N profile and thresholds on one time axis. Events recorded before
   this version have no spectrum and show the power profile alone.
 - **Receiver mode**: `rtl_fm` now runs as `-M raw` instead of `-M am`, because
   AM discards the frequency information a waterfall needs. The detector

@@ -1621,7 +1621,7 @@ def curve_data_payload(data_dir, fname, archive=None):
         resolved_archive = month
     return {"file": fname, "archive": resolved_archive,
             "t_ms": ts, "db": dbs, "floor": floors,
-            "threshold_db": THRESHOLDS["threshold_db"],
+            **THRESHOLDS,
             "spectrum": spectrum.load_event(
                 os.path.join(data_dir, "ping_spectra"), fname),
             "stats": _curve_stats(ts, dbs, floors)}

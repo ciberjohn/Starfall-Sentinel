@@ -57,7 +57,7 @@ name = my-station-1
 ; Echoes-style waterfall. Needs the signal's phase, so the detector runs
 ; rtl_fm in raw I/Q mode and rebuilds the AM level itself; detection is
 ; identical either way. Set spectrum = false to go back to rtl_fm's AM mode
-; (no waterfall, about a third of the CPU).
+; (no waterfall, about an eighth of the CPU).
 ; spectrum = true
 ; Half-width of the waterfall in Hz. If your dongle has no TCXO the echoes
 ; may sit outside it: correct ppm (1 ppm = 143 Hz here), or widen this.

@@ -3,8 +3,9 @@
 
 Pure stdlib. Renders one event for the Discord attachment: a waterfall
 (Doppler across, time upwards) beside its power profile, both on the same
-time axis. S is red, N is cyan, the detection threshold is yellow. Events
-without a saved spectrum get the power profile alone, time running across.
+time axis. The profile is S-N (orange) with the thresholds that start (yellow)
+and end (green) an event. Events without a saved spectrum get the
+profile alone, time running across.
 
 Usage:
   python3 curve_plot.py data/ping_curves/CURVE.csv [out.png]
@@ -26,9 +27,10 @@ BG = (0, 0, 0)
 GRID = (48, 48, 48)
 FRAME = (105, 105, 105)
 TEXT = (200, 200, 200)
-SIGNAL = (255, 0, 0)
-FLOOR = (0, 255, 255)
-THRESHOLD = (255, 255, 0)
+OVERLAY = (0, 110, 110)
+DIFF = (255, 140, 0)
+START = (255, 255, 0)
+END = (0, 255, 0)
 
 # Echoes' own waterfall colours, blended here into a continuous scale.
 # Keep in step with static/echoes.js.
@@ -71,6 +73,14 @@ class Image:
             y = int(y0 + (y1 - y0) * i / n)
             for t in range(thick):
                 self.dot(x + t, y, color)
+                self.dot(x, y + t, color)
+
+    def dashes(self, x0, y0, x1, y1, color):
+        """Horizontal or vertical dashed line."""
+        for i in range(int(max(x1 - x0, y1 - y0))):
+            if i % 7 < 3:
+                self.dot(int(x0) + (i if x1 > x0 else 0),
+                         int(y0) + (i if y1 > y0 else 0), color)
 
     def frame(self, x, y, w, h):
         self.line(x, y, x + w, y, FRAME)
@@ -167,7 +177,7 @@ def fmt(v, sign=False):
 
 
 def plot_curve(csv_path, out_path=None, spectrum_dir=None, threshold_db=10.0,
-               width=900, height=400):
+               end_margin_db=3.0, width=900, height=400):
     ts, dbs, floors = parse_curve(csv_path)
     if len(dbs) < 2:
         raise ValueError(f"curve {csv_path} has no data")
@@ -182,8 +192,9 @@ def plot_curve(csv_path, out_path=None, spectrum_dir=None, threshold_db=10.0,
     img = Image(width, height)
     zero = event_start_ms(csv_path, ts[0])
     t0, t1 = ts[0], max(ts[-1], ts[0] + 1)
-    lo = min(min(dbs), min(floors)) - 1.0
-    hi = max(max(dbs), max(floors) + threshold_db) + 1.0
+    diff = [d - f for d, f in zip(dbs, floors)]
+    lo = min(0.0, min(diff)) - 1.0
+    hi = max(threshold_db, max(diff)) + 1.0
     left, top, bottom = 76, 34, 52
     ph = height - top - bottom
     s_ticks = [(zero + s * 1000, fmt(s, sign=True))
@@ -215,6 +226,7 @@ def plot_curve(csv_path, out_path=None, spectrum_dir=None, threshold_db=10.0,
         for f in ticks(f_left, f_left + span, 6):
             x = left + (f - f_left) / span * ww
             img.line(x, top + ph, x, top + ph + 5, FRAME)
+            img.dashes(x, top, x, top + ph, OVERLAY)
             if left + 24 < x < left + ww - 24:
                 img.text(x, top + ph + 16, fmt(f, sign=True), align="center")
         img.text(left + ww // 2, height - 12, "DOPPLER HZ", align="center")
@@ -225,6 +237,7 @@ def plot_curve(csv_path, out_path=None, spectrum_dir=None, threshold_db=10.0,
 
         for t, label in s_ticks:
             img.line(left - 5, ty(t), left, ty(t), FRAME)
+            img.dashes(left, ty(t), left + ww, ty(t), OVERLAY)
             img.line(px0, ty(t), px0 + pw, ty(t), GRID)
             img.text(left - 8, ty(t), label + "s", align="right")
         for d in db_ticks:
@@ -257,21 +270,17 @@ def plot_curve(csv_path, out_path=None, spectrum_dir=None, threshold_db=10.0,
         for a, b in zip(pts, pts[1:]):
             img.line(*a, *b, color, **kw)
 
-    trace(floors, FLOOR, thick=2)
-    # dashes run by sample index: segments are too short to dash singly
-    pts = [at(t, d + threshold_db) for t, d in zip(ts, floors)]
-    for k, (a, b) in enumerate(zip(pts, pts[1:])):
-        if (k * 24 // len(pts)) % 2 == 0:
-            img.line(*a, *b, THRESHOLD, thick=2)
-    trace(dbs, SIGNAL, thick=2)
+    trace([end_margin_db] * len(ts), END, thick=2)
+    trace([threshold_db] * len(ts), START, thick=2)
+    trace(diff, DIFF, thick=2)
     img.frame(px0, top, pw, ph)
     if doc:
-        img.text(px0 + pw // 2, height - 12, "DB", align="center")
+        img.text(px0 + pw // 2, height - 12, "S-N DB", align="center")
     else:
         img.text(px0 - 8, 17, "DB", align="right")
     x = px0
-    for color, label in ((SIGNAL, "S"), (FLOOR, "N"),
-                         (THRESHOLD, f"N+{fmt(threshold_db)} DB")):
+    for color, label in ((DIFF, "S-N"), (START, f"+{fmt(threshold_db)}"),
+                         (END, f"+{fmt(end_margin_db)}")):
         img.line(x, 16, x + 18, 16, color, thick=1)
         img.line(x, 17, x + 18, 17, color, thick=1)
         img.text(x + 26, 17, label)
