@@ -397,12 +397,14 @@ Steyaert) coordinates forward-scatter observations; the working channel is
 archived — the IMO address is the live channel).
 
 - `imo_report.py` builds an IMO-style report: per-UTC-day hourly PING echo
-  counts (LONG/sporadic-E events excluded) plus a station header, sent via
+  counts (LONG/sporadic-E events and interference clicks excluded) plus a station header, sent via
   SMTP from the account in `config.ini [email]`.
 - Configure `config.ini [imo]`: `to` (recipient), `observer`, `station_name`.
 - Build-only (no email): `python3 imo_report.py --config config.ini --date 2026-08-04`
-- Send (pulls pings.csv from the station over SSH first):
-  `python3 imo_report.py --config config.ini --pull-ssh --send`
+- Send (pulls pings.csv from the station over SSH first; set `STARFALL_HOST` to
+  your station's SSH name, and `STARFALL_PINGS` if the log is not in
+  `~/graves-detector/data/`):
+  `STARFALL_HOST=my-station python3 imo_report.py --config config.ini --pull-from-station --send`
 - Schedule it however you like — e.g. a daily cron job or systemd timer
   running `imo_report.py --config config.ini --send`.
 

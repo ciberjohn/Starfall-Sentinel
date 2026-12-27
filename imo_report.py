@@ -4,7 +4,7 @@
 Citizen-science submission: builds an IMO-inspired hourly echo-count report
 for a UTC day from the GRAVES ping log and emails it to the configured IMO
 address via SMTP (Gmail app password from config.ini [email] - the same
-account Uhura's comm station uses, dclawdius@gmail.com).
+account Uhura's comm station uses).
 
 This is a "forward-scatter echo counts" report in the spirit of the IMO's
 radio-meteor campaigns. The exact recipient/format guidance changes over
@@ -14,7 +14,7 @@ By default this script only builds the report; pass --send to email it.
 Usage:
   python3 imo_report.py --config config.ini --date 2026-08-03
   python3 imo_report.py --config config.ini --send
-  python3 imo_report.py --config config.ini --pull-from-vostro --send
+  python3 imo_report.py --config config.ini --pull-from-station --send
 """
 
 import argparse
@@ -27,8 +27,9 @@ import sys
 import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-VOSTRO = "ciberjohn-vostro-5581"
-VOSTRO_REPO = "~/graves-detector"
+# the station's SSH name, and its log there: set them for your own station
+STATION = os.environ.get("STARFALL_HOST") or "my-station"
+STATION_PINGS = os.environ.get("STARFALL_PINGS") or "~/graves-detector/data/pings.csv"
 
 
 def build_parser():
@@ -36,8 +37,8 @@ def build_parser():
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--config", default=os.path.join(HERE, "config.ini"))
     p.add_argument("--pings", default=None, help="path to pings.csv")
-    p.add_argument("--pull-from-vostro", action="store_true",
-                   help="fetch pings.csv from the station host via SSH first")
+    p.add_argument("--pull-from-station", action="store_true",
+                   help="fetch pings.csv from the live station via SSH first")
     p.add_argument("--date", default=None,
                    help="UTC date to report (default: yesterday)")
     p.add_argument("--send", action="store_true",
@@ -57,15 +58,26 @@ def load_ini(config_path):
     return cfg
 
 
-def fetch_pings_from_vostro():
-    cmd = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", VOSTRO,
-           f"cat {VOSTRO_REPO}/data/pings.csv"]
-    return subprocess.run(cmd, capture_output=True, check=True).stdout
+def fetch_pings_from_station():
+    """Return the station's pings.csv. Stops the report on any doubt: without
+    the log, every hour would be reported as 0 echoes."""
+    cmd = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", STATION,
+           f"cat {STATION_PINGS}"]
+    try:
+        got = subprocess.run(cmd, capture_output=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        sys.exit(f"[imo-report] STOPPED: could not reach {STATION}: {exc}")
+    text = got.stdout.decode(errors="replace")
+    if got.returncode or not text.startswith("utc,"):
+        why = got.stderr.decode(errors="replace").strip() or "not a ping log"
+        sys.exit(f"[imo-report] STOPPED: no usable pings.csv from {STATION}: {why}")
+    return text
 
 
 def build_report(pings_text, date_str, station, observer, station_name):
     counts = {h: 0 for h in range(24)}
     long_events = 0
+    impulses = 0
     for line in pings_text.splitlines():
         row = next(csv.reader([line]))
         if len(row) < 8 or not row[0].startswith("20"):
@@ -75,6 +87,9 @@ def build_report(pings_text, date_str, station, observer, station_name):
         if row[7] == "LONG":
             long_events += 1
             continue  # sporadic-E, not a meteor echo
+        if row[7] != "PING":
+            impulses += 1
+            continue  # RF-IMPULSE: interference click
         try:
             hour = int(row[0][11:13])
             counts[hour] += 1
@@ -88,7 +103,8 @@ def build_report(pings_text, date_str, station, observer, station_name):
         f"Observer: {observer}",
         f"Lat/Lon: {station.get('lat', '?')}, {station.get('lon', '?')}",
         f"Target: GRAVES radar 143.050 MHz (forward scatter, horizontal)",
-        f"Total PING echoes: {total}   (LONG/sporadic-E events excluded: {long_events})",
+        f"Total PING echoes: {total}   (LONG/sporadic-E events excluded: {long_events}, "
+        f"interference clicks excluded: {impulses})",
         "",
         "Hour(UTC)  Echoes",
     ]
@@ -128,9 +144,9 @@ def main():
     args = build_parser().parse_args()
     cfg = load_ini(args.config)
 
-    if args.pull_from_vostro:
-        print(f"[imo-report] pulling pings.csv from {VOSTRO} ...", flush=True)
-        pings_text = fetch_pings_from_vostro().decode(errors="replace")
+    if args.pull_from_station:
+        print(f"[imo-report] pulling pings.csv from {STATION} ...", flush=True)
+        pings_text = fetch_pings_from_station()
     else:
         pings_path = args.pings or cfg.get("detector", {}).get("log", "data/pings.csv")
         with open(pings_path) as f:

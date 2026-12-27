@@ -29,7 +29,14 @@ Fixed along the way:
 - False pings: a click of interference below `impulse_db` was logged as PING
   and rated "likely meteor". An event that never holds above the floor for more
   than 20 ms is now RF-IMPULSE at any strength, so it raises no alert and is not
-  counted. Rows already in `pings.csv` keep their old label.
+  counted. Rows already in `pings.csv` keep their old label until relabelled.
+- `tools/relabel_clicks.py` applies the click rule to older rows that still have
+  a saved curve. It lists first, backs up before writing, and can be undone.
+- The IMO report counted RF-IMPULSE clicks as meteor echoes. It now counts PING
+  only and states how many clicks it left out.
+- The IMO report's SSH option had one machine's name built in. It is now
+  `--pull-from-station`, set with `STARFALL_HOST` and `STARFALL_PINGS`, and it
+  stops instead of reporting 0 echoes if it cannot get the log.
 - The chart legend no longer runs off narrow cards on `/ping-curves`.
 - Discord alerts had lost their chart since v2.0.0: `curve_plot.py` still
   imported the deleted `sstv_decoder.py`.
