@@ -52,6 +52,7 @@ TAIL_CHUNK = 256 * 1024
 
 sys.path.insert(0, HERE)
 from bearing import bearing_deg, compass_name, distance_km  # noqa: E402 - needs HERE on sys.path first
+import echo_shape  # noqa: E402 - needs HERE on sys.path first
 import spectrum  # noqa: E402 - needs HERE on sys.path first
 import satpass  # noqa: E402 - needs HERE on sys.path first
 
@@ -1505,6 +1506,10 @@ def _curve_stats(ts, dbs, floors):
         hint = "5-10Hz fading"
     else:
         hint = ""
+    if echo_shape.is_click([d - f for d, f in zip(dbs, floors)], dt):
+        size_class = "click, not an echo"
+        conf, pct, hint = "likely interference", 2, "too short to be an echo"
+        decay_s = None
     return {
         "rise_ms": round(rise_ms, 0), "peak_db": round(peak, 1),
         "peak_over_floor": round(peak_over, 1), "duration_ms": round(dur_ms, 0),

@@ -45,6 +45,9 @@ name = my-station-1
 ; thunderstorm event peaked +17 dB in a single 10 ms sample. RF-IMPULSE
 ; events are logged and shown on the dashboard but excluded from PING alerts.
 ; impulse_db = 12.0
+; Weaker clicks are caught by width instead, with no setting: an event whose
+; signal never holds above the floor for more than 20 ms is RF-IMPULSE too.
+; This needs curve_hz at 60 or more (default 100).
 ; Curve capture rate (Hz), decoupled from the detection windows (default
 ; 100): 100 Hz = 10 ms resolution echo shapes; 0 = same rate as detection
 ; (~20 Hz).

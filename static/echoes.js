@@ -183,7 +183,11 @@ const Echoes = (() => {
     g.strokeStyle = COLORS.frame; g.lineWidth = 1;
     g.strokeRect(p.x, top, p.w, ph);
     let x = p.x;
-    [['S−N', COLORS.diff], ['start +' + up, COLORS.up], ['end +' + down, COLORS.down]].forEach(([label, color]) => {
+    const legend = words => [['S−N', COLORS.diff], [words[0] + '+' + up, COLORS.up],
+      [words[1] + '+' + down, COLORS.down]];
+    const wide = legend(['start ', 'end ']);
+    const fits = wide.reduce((sum, [label]) => sum + 24 + g.measureText(label).width, 0) <= p.w + 10;
+    (fits ? wide : legend(['', ''])).forEach(([label, color]) => {
       g.fillStyle = color; g.fillRect(x, 9, 10, 2);
       text(g, label, x + 14, 10, 'left');
       x += 24 + g.measureText(label).width;

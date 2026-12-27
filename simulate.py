@@ -193,6 +193,45 @@ def run_iq_test(cfg):
     return ok
 
 
+def run_click_test(cfg):
+    """Clicks must be logged as RF-IMPULSE and brief or weak echoes as PING,
+    with a trigger low enough to let the clicks in."""
+    rate, sigma = cfg["sample_rate"], cfg["noise_sigma"]
+    rng = random.Random(cfg["seed"])
+    # (expected kind, [(start s, duration s, dB over noise)])
+    cases = [
+        ("RF-IMPULSE", [(3.012, 0.010, 11.0)]),
+        ("RF-IMPULSE", [(6.005, 0.010, 13.0)]),            # straddles samples
+        ("RF-IMPULSE", [(9.010, 0.010, 16.0)]),
+        ("RF-IMPULSE", [(12.010, 0.010, 13.0), (12.130, 0.010, 13.0)]),
+        ("PING", [(15.0, 0.060, 14.0)]),                   # brief echo
+        ("PING", [(18.0, 0.400, 5.0)]),                    # weak echo
+    ]
+    samples = [rng.gauss(0.0, sigma) for _ in range(21 * rate)]
+    for _, bursts in cases:
+        for start, dur, db in bursts:
+            gain = 10.0 ** (db / 20.0)
+            for i in range(int(start * rate), int((start + dur) * rate)):
+                samples[i] *= gain
+    with tempfile.TemporaryDirectory() as tmp:
+        log = os.path.join(tmp, "pings.csv")
+        proc = subprocess.run(
+            [sys.executable, os.path.join(HERE, "detector.py"),
+             "--source", "stdin", "--log", log, "--sample-rate", str(rate),
+             "--threshold-db", "4", "--min-ms", "50"],
+            input=to_pcm(samples), capture_output=True, timeout=120)
+        if proc.returncode != 0:
+            print("DETECTOR FAILED:", proc.stderr.decode(errors="replace"))
+            return False
+        got = [(r["kind"], int(r["start_ms"])) for r in parse_csv(log)]
+    want = [kind for kind, _ in cases]
+    ok = [k for k, _ in got] == want
+    if not ok:
+        print(f"expected {want}\ngot      {got}")
+    print(f"{'PASS' if ok else 'FAIL'}: click versus echo test")
+    return ok
+
+
 def parse_csv(path):
     rows = []
     with open(path, newline="") as f:
@@ -318,7 +357,8 @@ def main():
     if cfg["test_iq"]:
         return 0 if run_iq_test(cfg) else 1
     if cfg["test"]:
-        return 0 if run_test(cfg) else 1
+        ok = run_test(cfg)
+        return 0 if run_click_test(cfg) and ok else 1
     ap.print_help()
     return 0
 

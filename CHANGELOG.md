@@ -21,6 +21,11 @@ The charts now follow the look of Echoes, the meteor-scatter SDR software.
 
 Fixed along the way:
 
+- False pings: a click of interference below `impulse_db` was logged as PING
+  and rated "likely meteor". An event that never holds above the floor for more
+  than 20 ms is now RF-IMPULSE at any strength, so it raises no alert and is not
+  counted. Rows already in `pings.csv` keep their old label.
+- The chart legend no longer runs off narrow cards on `/ping-curves`.
 - Discord alerts had lost their chart since v2.0.0: `curve_plot.py` still
   imported the deleted `sstv_decoder.py`.
 - The hourly chart on `/sporadic-e` was always empty (it read the wrong field).

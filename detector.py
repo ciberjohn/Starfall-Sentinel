@@ -34,6 +34,7 @@ import tarfile
 import time
 from collections import deque
 
+import echo_shape
 import spectrum
 
 DEFAULT_FREQ = "143.050M"
@@ -573,7 +574,11 @@ def run(cfg):
         # echo. Genuine Fresnel trains at this station peak +7-8 dB on a
         # smooth body and never match. Logged for the dashboard, but
         # excluded from PING alerts so storms don't look like meteor flux.
-        if kind == "PING" and rows and is_rf_impulse(rows, cfg["impulse_db"]):
+        # Weaker clicks are caught by width: an echo holds, a click does not.
+        if kind == "PING" and rows and (
+                is_rf_impulse(rows, cfg["impulse_db"])
+                or echo_shape.is_click([d - fl for (_, d, fl) in rows],
+                                       cfg["window_ms"] / nsub)):
             kind = "RF-IMPULSE"
             note = "lightning / broadband RF impulse?"
 
