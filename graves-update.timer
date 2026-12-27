@@ -1,0 +1,10 @@
+[Unit]
+Description=Starfall Sentinel — look for a new release every 10 minutes
+
+[Timer]
+OnBootSec=5min
+OnUnitInactiveSec=10min
+RandomizedDelaySec=60
+
+[Install]
+WantedBy=timers.target

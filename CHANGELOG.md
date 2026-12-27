@@ -18,9 +18,14 @@ The charts now follow the look of Echoes, the meteor-scatter SDR software.
   `spectrum = false` restores the old mode.
 - New files: `data/live_spectrum.*` and `data/ping_spectra/` (~15 KB per event,
   90 days). `backup.sh` picks them up with the rest of `data/`.
+- **Self-update** (off by default): after `./deploy.sh --auto-update`, publishing
+  a GitHub release deploys it to the station, with a health check and automatic
+  return to the previous version. See the README.
 
 Fixed along the way:
 
+- `graves-archive.service` pointed at an old folder that `deploy.sh` did not
+  rewrite, so the daily curve archive could not run.
 - False pings: a click of interference below `impulse_db` was logged as PING
   and rated "likely meteor". An event that never holds above the floor for more
   than 20 ms is now RF-IMPULSE at any strength, so it raises no alert and is not

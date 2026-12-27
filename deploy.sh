@@ -3,10 +3,23 @@
 # tools, verify the dongle, set up config.ini, and install/enable the
 # graves-watch + graves-dashboard systemd user services for 24/7 operation.
 # Safe to re-run (idempotent).
+#
+#   ./deploy.sh                 install or update from this checkout
+#   ./deploy.sh --auto-update   also install new GitHub releases by itself from
+#                               now on (tools/self_update.sh). To stop that:
+#                               systemctl --user disable --now graves-update.timer
 set -euo pipefail
 
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SYSTEMD_USER_DIR="$HOME/.config/systemd/user"
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"  # unset over some SSH logins
+
+AUTO_UPDATE=no
+case "${1:-}" in
+    "") ;;
+    --auto-update) AUTO_UPDATE=yes ;;
+    *) echo "usage: $0 [--auto-update]" >&2; exit 2 ;;
+esac
 
 echo "==> Repo directory: $REPO_DIR"
 
@@ -46,7 +59,10 @@ done
 cp "$REPO_DIR/graves-archive.timer" "$SYSTEMD_USER_DIR/graves-archive.timer"
 
 echo "==> Enabling linger so services run without an active login session"
-loginctl enable-linger "$USER"
+ME="$(id -un)"
+if [ "$(loginctl show-user "$ME" -p Linger --value 2>/dev/null)" != yes ]; then
+    loginctl enable-linger "$ME"
+fi
 
 systemctl --user daemon-reload
 systemctl --user enable graves-watch graves-dashboard
@@ -62,6 +78,18 @@ if [ -d "$HOME/Dropbox" ]; then
     systemctl --user enable --now graves-backup.timer
 else
     echo "==> No ~/Dropbox found — skipping backup timer (backup.sh needs a sync target)"
+fi
+
+# Opt-in, then kept: later runs refresh the units but never switch it on or off
+if [ "$AUTO_UPDATE" = yes ] || systemctl --user is-enabled --quiet graves-update.timer 2>/dev/null; then
+    echo "==> Automatic updates from GitHub releases: on"
+    sed -e "s#/home/ciberjohn/graves-detector#$REPO_DIR#g" \
+        "$REPO_DIR/graves-update.service" > "$SYSTEMD_USER_DIR/graves-update.service"
+    cp "$REPO_DIR/graves-update.timer" "$SYSTEMD_USER_DIR/graves-update.timer"
+    systemctl --user daemon-reload
+    systemctl --user enable --now graves-update.timer
+else
+    echo "==> Automatic updates: off (turn on with ./deploy.sh --auto-update)"
 fi
 
 echo "==> Done. Status:"

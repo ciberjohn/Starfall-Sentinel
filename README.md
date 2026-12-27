@@ -259,6 +259,23 @@ missing, runs the self-test, then installs `graves-watch` and
 the repo) and enables linger so they survive reboots without a login session.
 Safe to re-run any time — e.g. after `git pull`.
 
+**Updating from GitHub.** Run `./deploy.sh --auto-update` once on the station.
+From then on, publishing a release on GitHub deploys it: **Releases > Draft a new
+release**, create a tag on `main`, **Publish**. Within about 10 minutes the
+station fetches it, runs the self-tests, restarts and checks that samples are
+arriving. If not, it goes back to the previous version and skips that release.
+Discord gets a message either way if a webhook is set. Merging to `main` alone
+deploys nothing, and pre-releases are ignored.
+
+- See what it did: `journalctl --user -u graves-update`
+- Check now: `systemctl --user start graves-update`
+- Turn it off: `systemctl --user disable --now graves-update.timer`
+- Undo a release: revert it on `main` and publish that as a new release. By hand
+  on the station: `git checkout <commit> && ./deploy.sh`, with the timer off.
+
+It installs whatever is published in the repository you cloned from, so only
+turn it on for a repository you control or trust.
+
 Prefer to do it by hand? The equivalent manual steps:
 
 ```bash

@@ -1,0 +1,9 @@
+[Unit]
+Description=Starfall Sentinel — install the newest GitHub release
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/ciberjohn/graves-detector
+ExecStart=/usr/bin/env bash /home/ciberjohn/graves-detector/tools/self_update.sh
+TimeoutStartSec=20min
